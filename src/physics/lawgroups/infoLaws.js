@@ -23,17 +23,17 @@ function nanGuard(v) {
  * toward the neighbor proportional to the memory difference, normalized by
  * distance.
  */
-function applyNavigation(view, iBase, jBase, dx, dy, dz, dist, k) {
+function applyNavigation(view, iBase, jBase, dx, dy, dz, dist, k, out) {
   const memI = view[iBase + S.MEMORY];
   const memJ = view[jBase + S.MEMORY];
   if (!(memJ > memI)) return null;
   const strength = (memJ - memI) * k;
   const invDist = 1 / dist;
-  return {
-    ax: nanGuard(dx * invDist * strength),
-    ay: nanGuard(dy * invDist * strength),
-    az: nanGuard(dz * invDist * strength),
-  };
+  const ax = nanGuard(dx * invDist * strength);
+  const ay = nanGuard(dy * invDist * strength);
+  const az = nanGuard(dz * invDist * strength);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**

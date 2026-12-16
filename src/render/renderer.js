@@ -10,11 +10,11 @@ import { STRIDE_INDEXES } from '../constants.js';
 import { SplitMix32 } from '../core/prng.js';
 import { runtimeConfig } from '../state/runtimeConfig.js';
 import {
-    computeColor,
+    computeColorInto,
     computeRadius,
     computeAlpha,
 } from '../dna/expression.js';
-import { projectPoint } from '../ui/camera.js';
+import { projectPointInto } from '../ui/camera.js';
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -56,18 +56,37 @@ let _phenoColor = null;   // Float32Array count * 3 (r,g,b)
 let _phenoRadius = null;  // Float32Array count
 let _phenoAlpha = null;   // Float32Array count
 
+const _projOut = { sx: 0, sy: 0, sr: 0 };
+const _colorOut = { r: 0, g: 0, b: 0 };
+const _rgbStringCache = new Map();
+
+function getRgbString(r, g, b) {
+    const ri = r | 0;
+    const gi = g | 0;
+    const bi = b | 0;
+    const key = ((ri & 255) << 16) | ((gi & 255) << 8) | (bi & 255);
+    let s = _rgbStringCache.get(key);
+    if (s === undefined) {
+        if (_rgbStringCache.size >= 4096) _rgbStringCache.clear();
+        s = `rgb(${ri},${gi},${bi})`;
+        _rgbStringCache.set(key, s);
+    }
+    return s;
+}
+
 function refreshPhenotypeCache(view, count, stride) {
     if (!_phenoColor || _phenoColor.length < count * 3) _phenoColor = new Float32Array(count * 3);
     if (!_phenoRadius || _phenoRadius.length < count) _phenoRadius = new Float32Array(count);
     if (!_phenoAlpha || _phenoAlpha.length < count) _phenoAlpha = new Float32Array(count);
+    const S = STRIDE_INDEXES;
     for (let i = 0; i < count; i++) {
         const base = i * stride;
-        if (view[base + STRIDE_INDEXES.DEAD] >= 0.99) continue; // dead slots skipped by the draw loop
-        const speciesId = view[base + STRIDE_INDEXES.SPECIES_ID];
-        const c = computeColor(view, speciesId, i, stride);
-        _phenoColor[i * 3] = c.r;
-        _phenoColor[i * 3 + 1] = c.g;
-        _phenoColor[i * 3 + 2] = c.b;
+        if (view[base + S.DEAD] >= 0.99) continue; // dead slots skipped by the draw loop
+        const speciesId = view[base + S.SPECIES_ID];
+        computeColorInto(view, speciesId, i, stride, _colorOut);
+        _phenoColor[i * 3] = _colorOut.r;
+        _phenoColor[i * 3 + 1] = _colorOut.g;
+        _phenoColor[i * 3 + 2] = _colorOut.b;
         _phenoRadius[i] = computeRadius(view, speciesId, i, stride);
         _phenoAlpha[i] = computeAlpha(view, speciesId, i, stride);
     }
@@ -221,111 +240,196 @@ export function drawParticles(renderer, particleBuffer, particleCount, stride, w
     }
     _phenoFrame++;
 
+    const S = STRIDE_INDEXES;
+    const TWO_PI = Math.PI * 2;
+    const CULL_MARGIN = 48;
+    const maxX = width + CULL_MARGIN;
+    const maxY = height + CULL_MARGIN;
+    const starMassThreshold = runtimeConfig.starMass;
+    const visualScale = runtimeConfig.visualScale;
+    const globalAlpha = runtimeConfig.globalAlpha;
+    let lastFill = '';
+
     for (let i = 0; i < particleCount; i++) {
         const base = i * stride;
 
         // Skip dead particles (DEAD >= 1.0)
-        if (view[base + STRIDE_INDEXES.DEAD] >= 0.99) continue;
+        if (view[base + S.DEAD] >= 0.99) continue;
 
-        const x = view[base + STRIDE_INDEXES.POS_X];
-        const y = view[base + STRIDE_INDEXES.POS_Y];
-        const z = view[base + STRIDE_INDEXES.POS_Z] || 0;
-        const speciesId = view[base + STRIDE_INDEXES.SPECIES_ID];
+        const x = view[base + S.POS_X];
+        const y = view[base + S.POS_Y];
+        const z = view[base + S.POS_Z] || 0;
+        const speciesId = view[base + S.SPECIES_ID];
 
         // NaN guard — never draw broken coordinates
         if (x !== x || y !== y) continue;
 
         // 3D camera projection (pan, zoom, orbit)
-        const { sx, sy, sr } = projectPoint(x, y, z, worldSize, width, height);
+        projectPointInto(x, y, z, worldSize, width, height, _projOut);
+        const sx = _projOut.sx;
+        const sy = _projOut.sy;
+        const sr = _projOut.sr;
 
-        // Off-screen cull (perf overhaul for large populations): skip the
-        // phenotype + draw work for particles projected well outside the
-        // viewport. The margin covers the glow halo of the largest stars.
-        const CULL_MARGIN = 48;
-        if (sx < -CULL_MARGIN || sx > width + CULL_MARGIN || sy < -CULL_MARGIN || sy > height + CULL_MARGIN) continue;
+        // Off-screen cull
+        if (sx < -CULL_MARGIN || sx > maxX || sy < -CULL_MARGIN || sy > maxY) continue;
 
-        // Phenotype expression (pass the shared view — avoids per-particle allocation).
-        // Eco previews skip the HSL modulation entirely — stored base colour is
-        // already species-distinct and the per-particle hsl→rgb round trip is a
-        // major cost at 16 shards × thousands of particles per frame.
-        const color = eco
-            ? {
-                r: view[base + STRIDE_INDEXES.COLOR_R],
-                g: view[base + STRIDE_INDEXES.COLOR_G],
-                b: view[base + STRIDE_INDEXES.COLOR_B],
-            }
-            : usePhenoCache
-                ? { r: _phenoColor[i * 3], g: _phenoColor[i * 3 + 1], b: _phenoColor[i * 3 + 2] }
-                : computeColor(view, speciesId, i, stride);
+        let cr, cg, cb;
+        if (eco) {
+            cr = view[base + S.COLOR_R];
+            cg = view[base + S.COLOR_G];
+            cb = view[base + S.COLOR_B];
+        } else if (usePhenoCache) {
+            cr = _phenoColor[i * 3];
+            cg = _phenoColor[i * 3 + 1];
+            cb = _phenoColor[i * 3 + 2];
+        } else {
+            computeColorInto(view, speciesId, i, stride, _colorOut);
+            cr = _colorOut.r;
+            cg = _colorOut.g;
+            cb = _colorOut.b;
+        }
         const radius = usePhenoCache ? _phenoRadius[i] : computeRadius(view, speciesId, i, stride);
         const alpha  = usePhenoCache ? _phenoAlpha[i] : computeAlpha(view, speciesId, i, stride);
-
-        // Radius scaled by perspective (closer = bigger, further = smaller).
-        // Clamp to a minimum screen size so particles stay visible even when
-        // the whole world is in view (otherwise sub-pixel dots disappear).
-        const MIN_PARTICLE_RADIUS_PX = 1.5;
-        const screenR = Math.max(radius * uniformScale * sr, MIN_PARTICLE_RADIUS_PX);
 
         // Skip fully transparent particles
         if (alpha < 0.001) continue;
 
-        // Depth-adjusted alpha — closer = brighter
-        const depthAlpha = alpha * (0.3 + 0.7 * sr) * runtimeConfig.globalAlpha;
-        ctx.globalAlpha = depthAlpha;
+        const screenR = Math.max(radius * uniformScale * sr, 1.5);
+        const depthAlpha = alpha * (0.3 + 0.7 * sr) * globalAlpha;
+        const starMass = view[base + S.MASS];
 
-        // Gravitational collapse: stars render as glowing cores with a halo
-        const starMass = view[base + STRIDE_INDEXES.MASS];
-        if (starMass > runtimeConfig.starMass) {
-          const glowR = screenR * 2.6 * runtimeConfig.visualScale;
+        if (starMass > starMassThreshold) {
+          const glowR = screenR * 2.6 * visualScale;
           if (eco) {
-            // Flat halo — two cheap arcs, no per-star radial gradient allocation.
-            // Radial gradients are the dominant Canvas2D cost once accretion
-            // piles up star masses; the preview grid never needs them.
+            const fill = getRgbString(cr, cg, cb);
+            if (fill !== lastFill) {
+              ctx.fillStyle = fill;
+              lastFill = fill;
+            }
             ctx.globalAlpha = depthAlpha * 0.25;
-            ctx.fillStyle = `rgb(${color.r},${color.g},${color.b})`;
             ctx.beginPath();
-            ctx.arc(sx, sy, glowR, 0, Math.PI * 2);
+            ctx.arc(sx, sy, glowR, 0, TWO_PI);
             ctx.fill();
             ctx.globalAlpha = depthAlpha;
-            ctx.fillStyle = `rgb(${color.r},${color.g},${color.b})`;
             ctx.beginPath();
-            ctx.arc(sx, sy, Math.max(screenR * 0.9, 0.5), 0, Math.PI * 2);
+            ctx.arc(sx, sy, Math.max(screenR * 0.9, 0.5), 0, TWO_PI);
             ctx.fill();
           } else {
+            ctx.globalAlpha = depthAlpha;
             const grad = ctx.createRadialGradient(sx, sy, screenR * 0.2, sx, sy, glowR);
-            grad.addColorStop(0, `rgba(${color.r},${color.g},${color.b},0.9)`);
-            grad.addColorStop(0.4, `rgba(${color.r},${color.g},${color.b},0.35)`);
-            grad.addColorStop(1, `rgba(${color.r},${color.g},${color.b},0)`);
+            grad.addColorStop(0, `rgba(${cr},${cg},${cb},0.9)`);
+            grad.addColorStop(0.4, `rgba(${cr},${cg},${cb},0.35)`);
+            grad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
             ctx.fillStyle = grad;
             ctx.beginPath();
-            ctx.arc(sx, sy, glowR, 0, Math.PI * 2);
+            ctx.arc(sx, sy, glowR, 0, TWO_PI);
             ctx.fill();
             // Bright white-hot core
-            ctx.fillStyle = `rgba(255,255,255,${0.5 + Math.min(0.5, (starMass - runtimeConfig.starMass) * 0.01)})`;
+            ctx.fillStyle = `rgba(255,255,255,${0.5 + Math.min(0.5, (starMass - starMassThreshold) * 0.01)})`;
             ctx.beginPath();
-            ctx.arc(sx, sy, Math.max(screenR * 0.7, 0.5), 0, Math.PI * 2);
+            ctx.arc(sx, sy, Math.max(screenR * 0.7, 0.5), 0, TWO_PI);
             ctx.fill();
+            lastFill = '';
           }
         } else {
+          const fill = getRgbString(cr, cg, cb);
+          if (fill !== lastFill) {
+            ctx.fillStyle = fill;
+            lastFill = fill;
+          }
           if (!eco) {
-            // Soft glow halo — bloom under the crisp core (skipped in eco)
             ctx.globalAlpha = depthAlpha * 0.3;
-            ctx.fillStyle = `rgb(${color.r},${color.g},${color.b})`;
             ctx.beginPath();
-            ctx.arc(sx, sy, screenR * 2.4, 0, Math.PI * 2);
+            ctx.arc(sx, sy, screenR * 2.4, 0, TWO_PI);
             ctx.fill();
           }
-          // Crisp core
           ctx.globalAlpha = depthAlpha;
-          ctx.fillStyle = `rgb(${color.r},${color.g},${color.b})`;
           ctx.beginPath();
-          ctx.arc(sx, sy, Math.max(screenR, 0.5), 0, Math.PI * 2);
+          ctx.arc(sx, sy, Math.max(screenR, 0.5), 0, TWO_PI);
           ctx.fill();
         }
-
     }
 
     // Reset alpha for subsequent draws
+    ctx.globalAlpha = 1.0;
+}
+
+/**
+ * Render one shard's particles directly into a rectangular viewport tile
+ * `(ox, oy, tileW, tileH)` on a shared Tile-Atlas canvas (used above 16×
+ * shards to avoid creating dozens of separate DOM canvases and contexts).
+ * Uses `fillRect` fast-path for micro-particles (`screenR <= 2.2px`).
+ */
+export function renderParticlesTile(renderer, particleBuffer, particleCount, stride, worldSize, ox, oy, tileW, tileH, opts = {}) {
+    const { ctx } = renderer;
+    if (!ctx || tileW <= 0 || tileH <= 0) return;
+
+    const view = asParticleView(particleBuffer);
+    const uniformScale = Math.min(tileW, tileH) / worldSize;
+    const S = STRIDE_INDEXES;
+    const TWO_PI = Math.PI * 2;
+    const minX = ox + 1;
+    const minY = oy + 1;
+    const maxX = ox + tileW - 1;
+    const maxY = oy + tileH - 1;
+    const visualScale = runtimeConfig.visualScale;
+    const globalAlpha = runtimeConfig.globalAlpha;
+    const starMassThreshold = runtimeConfig.starMass;
+    let lastFill = '';
+
+    for (let i = 0; i < particleCount; i++) {
+        const base = i * stride;
+        if (view[base + S.DEAD] >= 0.99) continue;
+
+        const x = view[base + S.POS_X];
+        const y = view[base + S.POS_Y];
+        if (x !== x || y !== y) continue;
+        const z = view[base + S.POS_Z] || 0;
+
+        projectPointInto(x, y, z, worldSize, tileW, tileH, _projOut);
+        const sx = ox + _projOut.sx;
+        const sy = oy + _projOut.sy;
+        const sr = _projOut.sr;
+
+        if (sx < minX || sx > maxX || sy < minY || sy > maxY) continue;
+
+        const speciesId = view[base + S.SPECIES_ID];
+        const radius = computeRadius(view, speciesId, i, stride);
+        const alpha = computeAlpha(view, speciesId, i, stride);
+        if (alpha < 0.001) continue;
+
+        const screenR = Math.max(radius * uniformScale * sr, 1.1);
+        const depthAlpha = alpha * (0.3 + 0.7 * sr) * globalAlpha;
+        const fill = getRgbString(
+            view[base + S.COLOR_R],
+            view[base + S.COLOR_G],
+            view[base + S.COLOR_B],
+        );
+        if (fill !== lastFill) {
+            ctx.fillStyle = fill;
+            lastFill = fill;
+        }
+
+        const mass = view[base + S.MASS];
+        if (!opts.eco && mass > starMassThreshold && screenR > 1.8) {
+            const glowR = screenR * 2.4 * visualScale;
+            ctx.globalAlpha = depthAlpha * 0.25;
+            ctx.beginPath();
+            ctx.arc(sx, sy, glowR, 0, TWO_PI);
+            ctx.fill();
+        }
+
+        ctx.globalAlpha = depthAlpha;
+        if (screenR <= 2.2 && !opts.forceArc) {
+            const d = screenR * 2;
+            ctx.fillRect(sx - screenR, sy - screenR, d, d);
+        } else {
+            ctx.beginPath();
+            ctx.arc(sx, sy, screenR, 0, TWO_PI);
+            ctx.fill();
+        }
+    }
+
     ctx.globalAlpha = 1.0;
 }
 

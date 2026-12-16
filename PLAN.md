@@ -6,6 +6,11 @@
 > (current `9.1.2`; legacy v4-line mapping old `4.M.N` → `M.N.0`), commits
 > Conventional Commits 1.0.0 — see `AGENTS.md` §10.4.
 
+## Milestone note (v9.1.2+ — Documentation & Runtime Verification Sync)
+
+- `scripts/generate-spec.mjs` imports live ES modules directly (`src/constants.js`, `src/physics/lawgroups/mechanicsHelp.js`, `src/state/lawHelpPatches.js`) so generated `docs/spec/` records report all `136/136` canonical `LAW_HELP_DB` entries, `LAW_PARAMETERS`, and real `--check` byte-for-byte drift exits (`process.exit(1)` on diff).
+- Runtime verification & fixes: eliminated worker/main-thread double-tick progression in `src/main.js`, wired missing `ELECTRIC_FIELD`, `MASS_INERTIA`, and `INERTIA` solver dispatches, moved `FIELD` force application out of the pair loop, bounded WebGPU force-pass fixed-point quantization + uniform `u32` packing + host/device buffer pooling in `src/physics/gpuCompute.js`, and reconciled `ACCR` two-stage dwell (`0.5×` adjoin / `1.0×` merge) so all 88 Vitest files pass.
+
 ## Milestone note (v9.1.2 — 2026-08-26)
 
 - Added `scripts/generate-spec.mjs`, a deterministic Node procedure that extracts live constants, category/law metadata, source structure, UI/simulation/state boundaries, test and audit evidence, and duplicate-concept review data.
@@ -13,9 +18,9 @@
 
 ## Steps
 
-1. **Audit** — verified current v3 state against the stale 2026-07-29 audit;
-   identified real gaps: engines unwired, PREDATION law missing, comm-DNA inert,
-   no lineage anchors. → `audit/FULL_AUDIT_2026-08-01.md`
+1. **Audit** — verified initial v3 state against the 2026-08-01 baseline audit;
+   identified initial gaps: engines unwired, PREDATION law missing, comm-DNA inert,
+   no lineage anchors.
 2. **Backup** — `backup/pre-vepa4-20260801` git branch (commit `a341d2b`,
    captured the dirty working tree incl. sparse-world WIP) + file snapshot
    `v3-backup/pre-vepa4-20260801/`.
@@ -46,10 +51,9 @@
 ## Validation
 
 ```bash
-cd v4
-find src tests -name '*.js' -exec node --check {} +   # syntax
-npm test                                              # 39/39 pass
-npx vite build                                        # clean bundle
+npm run syntax-check   # node --check all src/**/*.js
+npm test               # full Vitest suite (88 files / 874 tests)
+npm run build          # clean bundle in .dist/
 ```
 
 ## Risks & Notes
@@ -95,8 +99,9 @@ npx vite build                                        # clean bundle
   Law, DNA, and world-parameter edits resync before the next tick; the
   synchronous solver remains the compatibility fallback.
 - **Exhaustive benchmark report:** full-stress scaling compares the default
-  ten-law profile with all 128 laws on both execution paths, including worker
-  response overhead, an all-128 per-law sweep, and restored matrix/knob views.
+  ten-law profile with the full law set (128 laws at v8.16.2; expanded to 136
+  laws across 9 categories in v9.1.x) on both execution paths, including worker
+  response overhead, per-law sweep, and restored matrix/knob views.
   The SPA labels overlapping leave-one-out attribution explicitly.
 
 ## Milestone note (v8.15.1 — 2026-08-19)

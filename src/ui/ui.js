@@ -272,7 +272,48 @@ function setupToolbarControls(bus) {
     });
   }
   if (chaosMultiplexBtn) {
-    chaosMultiplexBtn.addEventListener('click', () => {
+    let mpxPressTimer = null;
+    let mpxLongPressed = false;
+    let mpxDownX = 0;
+    let mpxDownY = 0;
+    const cancelMpxPress = () => {
+      if (mpxPressTimer) {
+        clearTimeout(mpxPressTimer);
+        mpxPressTimer = null;
+      }
+    };
+    chaosMultiplexBtn.addEventListener('pointerdown', (e) => {
+      cancelMpxPress();
+      mpxLongPressed = false;
+      mpxDownX = e.clientX;
+      mpxDownY = e.clientY;
+      mpxPressTimer = setTimeout(() => {
+        mpxPressTimer = null;
+        mpxLongPressed = true;
+        if (typeof window.openChaosMultiplexPresets === 'function') {
+          window.openChaosMultiplexPresets();
+        }
+      }, 450);
+    });
+    chaosMultiplexBtn.addEventListener('pointermove', (e) => {
+      if (!mpxPressTimer) return;
+      const dx = e.clientX - mpxDownX;
+      const dy = e.clientY - mpxDownY;
+      if (dx * dx + dy * dy > 100) cancelMpxPress();
+    });
+    chaosMultiplexBtn.addEventListener('pointerup', () => {
+      if (mpxPressTimer) {
+        cancelMpxPress();
+      }
+    });
+    chaosMultiplexBtn.addEventListener('pointercancel', cancelMpxPress);
+    chaosMultiplexBtn.addEventListener('pointerleave', cancelMpxPress);
+    chaosMultiplexBtn.addEventListener('click', (e) => {
+      if (mpxLongPressed) {
+        mpxLongPressed = false;
+        e.preventDefault();
+        return;
+      }
       if (typeof window.openChaosMultiplex === 'function') window.openChaosMultiplex();
     });
   }

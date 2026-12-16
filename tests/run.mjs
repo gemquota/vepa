@@ -193,8 +193,8 @@ async function testLaws() {
   console.log('  ✓ Laws toggle on');
 
   // Multi-state
-  lm.setLawState(LAW_INDEXES.WRAP, 2);
-  assert.strictEqual(lm.getLawState(LAW_INDEXES.WRAP), 2, 'Multi-state failed');
+  lm.setLawState(LAW_INDEXES.ISOMERIZATION, 2);
+  assert.strictEqual(lm.getLawState(LAW_INDEXES.ISOMERIZATION), 2, 'Multi-state failed');
   console.log('  ✓ Laws multi-state');
 
   // Get flags static

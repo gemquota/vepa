@@ -84,21 +84,19 @@ describe('New law categories', () => {
     expect(LAW_COUNT).toBe(Math.max(...Object.values(LAW_INDEXES)) + 1);
   });
 
-  it('every law has a HELP_DB entry', () => {
-    for (const [catName, cat] of Object.entries(LAW_CATEGORIES)) {
+  it('every law has a canonical LAW_HELP_DB entry', () => {
+    for (const cat of Object.values(LAW_CATEGORIES)) {
       for (const idx of cat.laws) {
         const name = NAME_BY_IDX[idx];
-        const help = {
-          ...(LAW_HELP_DB[name] || {}),
-          ...(LAW_HELP_PATCHES[name] || {}),
-          ...(catName === 'mechanics' ? (MECHANICS_HELP[name] || {}) : {}),
-        };
-        expect(Object.keys(help).length ? help : undefined, name).toBeDefined();
+        const help = LAW_HELP_DB[name];
+        expect(help, name).toBeDefined();
         expect(help.hint).toBeTruthy();
         expect(help.explanation).toBeTruthy();
         expect(help.system).toBeTruthy();
       }
     }
+    expect(Object.keys(LAW_HELP_PATCHES)).toHaveLength(0);
+    expect(Object.keys(MECHANICS_HELP).length).toBe(8);
   });
 
   it('CHARGE_LAW is gated: no movement without it, Coulomb drift with it', () => {
@@ -118,15 +116,17 @@ describe('New law categories', () => {
     expect(Math.abs(x2 - x1)).toBeGreaterThan(0);
   });
 
-  it('FIELD law drifts charged particles even without neighbours', () => {
-    const world = makeWorld(1.0);
-    const state = createLawState();
-    set(state, LAW_INDEXES.FIELD);
-    const x1 = world.view[0];
-    const y1 = world.view[1];
-    solve(world.view, COUNT, PARTICLE_STRIDE, state, world.dna, WORLD, DT, rng);
-    expect(world.view[0]).not.toBe(x1);
-    expect(world.view[1]).not.toBe(y1);
+  it('ELECTRIC_FIELD and FIELD laws drift charged particles even without neighbours', () => {
+    for (const lawIdx of [LAW_INDEXES.ELECTRIC_FIELD, LAW_INDEXES.FIELD]) {
+      const world = makeWorld(1.0);
+      const state = createLawState();
+      set(state, lawIdx);
+      const x1 = world.view[0];
+      const y1 = world.view[1];
+      solve(world.view, COUNT, PARTICLE_STRIDE, state, world.dna, WORLD, DT, rng);
+      expect(world.view[0]).not.toBe(x1);
+      expect(world.view[1]).not.toBe(y1);
+    }
   });
 
   it('extended-range laws (indices 64+) toggle without colliding with lower bits', () => {

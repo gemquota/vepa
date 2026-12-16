@@ -70,7 +70,7 @@ describe('Batch 02 — COLL / ACCR / PLANETARY / LIFE (indices 4-7)', () => {
       else { v[b + S.POS_X] = 1002; v[b + S.VEL_X] = -1; }
     });
     const laws = createLawState();
-    set(laws, LAW_INDEXES.WRAP);
+    set(laws, LAW_INDEXES.ISOMERIZATION);
     for (let t = 0; t < 20; t++) solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
     expect(view[PARTICLE_STRIDE + S.POS_X] - view[S.POS_X]).toBeLessThan(0); // crossed
   });
@@ -158,7 +158,7 @@ describe('Batch 02 — COLL / ACCR / PLANETARY / LIFE (indices 4-7)', () => {
       });
       const laws = createLawState();
       set(laws, LAW_INDEXES.ACCR);
-      set(laws, LAW_INDEXES.WRAP);
+      set(laws, LAW_INDEXES.ISOMERIZATION);
       for (let t = 0; t < 1; t++) solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
       return { mass: view[S.MASS], deadNeighbor: view[PARTICLE_STRIDE + S.DEAD] };
     };
@@ -181,7 +181,7 @@ describe('Batch 02 — COLL / ACCR / PLANETARY / LIFE (indices 4-7)', () => {
       });
       const laws = createLawState();
       set(laws, LAW_INDEXES.ACCR);
-      set(laws, LAW_INDEXES.WRAP);
+      set(laws, LAW_INDEXES.ISOMERIZATION);
       for (let t = 0; t < ticks; t++) solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
       return { mass: view[S.MASS], deadNeighbor: view[PARTICLE_STRIDE + S.DEAD] };
     };
@@ -241,7 +241,7 @@ describe('Batch 02 — COLL / ACCR / PLANETARY / LIFE (indices 4-7)', () => {
       v[b + S.POS_X] = 100; v[b + S.POS_Y] = 100; v[b + S.POS_Z] = 100;
     });
     const laws = createLawState();
-    set(laws, LAW_INDEXES.WRAP);
+    set(laws, LAW_INDEXES.ISOMERIZATION);
     for (let t = 0; t < 200; t++) solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
     expect(view[S.VEL_Z]).toBe(0);
     expect(view[S.POS_Z]).toBe(100);
@@ -292,7 +292,7 @@ describe('Batch 02 — COLL / ACCR / PLANETARY / LIFE (indices 4-7)', () => {
       v[b + S.ENERGY] = 100;
     });
     const laws = createLawState();
-    set(laws, LAW_INDEXES.WRAP);
+    set(laws, LAW_INDEXES.ISOMERIZATION);
     for (let t = 0; t < 20; t++) solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, 1.0, rng);
     expect(view[S.ENERGY]).toBe(100);
   });

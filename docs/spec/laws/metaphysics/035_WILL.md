@@ -7,7 +7,7 @@
 | Index | 35 |
 | Category | metaphysics |
 | Color | TEAL |
-| Status | gated-no-export-evidence |
+| Status | wired |
 | Solver gate references | 1 |
 | Help source | LAW_HELP_DB |
 
@@ -26,13 +26,13 @@
 
 ## Implementation evidence
 
-No exported implementation candidate was found.
+[src/physics/laws.js](src/physics/laws.js), [src/physics/solver.js](src/physics/solver.js), [src/physics/synergy.js](src/physics/synergy.js)
 
 ## Verification evidence
 
-- Tests: [tests/audit/batch_09.test.js](../../../../tests/audit/batch_09.test.js), [tests/unit/synergyCache.test.js](../../../../tests/unit/synergyCache.test.js)
-- Audits: [docs/audit/laws/a3/stage-1/35_WILL.md](../../../audit/laws/a3/stage-1/35_WILL.md), [docs/audit/laws/a3/stage-2/35_WILL.md](../../../audit/laws/a3/stage-2/35_WILL.md), [docs/audit/laws/a3/stage-3/35_WILL.md](../../../audit/laws/a3/stage-3/35_WILL.md)
+- Tests: [tests/audit/batch_09.test.js](tests/audit/batch_09.test.js), [tests/unit/synergyCache.test.js](tests/unit/synergyCache.test.js)
+- Audits: [docs/audit/laws/a3/all_category_docs.md](docs/audit/laws/a3/all_category_docs.md), [docs/audit/laws/a3/all_stage_1.md](docs/audit/laws/a3/all_stage_1.md), [docs/audit/laws/a3/all_stage_2.md](docs/audit/laws/a3/all_stage_2.md), [docs/audit/laws/a3/all_stage_3.md](docs/audit/laws/a3/all_stage_3.md), [docs/audit/laws/a3/audit_progress.md](docs/audit/laws/a3/audit_progress.md), [docs/audit/laws/a3/mega_law_audit_ensemble.md](docs/audit/laws/a3/mega_law_audit_ensemble.md), [docs/audit/laws/a3/metaphysics.md](docs/audit/laws/a3/metaphysics.md), [docs/audit/laws/a3/stage-1/35_WILL.md](docs/audit/laws/a3/stage-1/35_WILL.md), [docs/audit/laws/a3/stage-2/35_WILL.md](docs/audit/laws/a3/stage-2/35_WILL.md), [docs/audit/laws/a3/stage-3/35_WILL.md](docs/audit/laws/a3/stage-3/35_WILL.md)
 
 ## Interpretation boundary
 
-This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/lawgroups/SPEC.md](../../../../src/physics/lawgroups/SPEC.md).
+This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/solver.js](src/physics/solver.js) and [SPEC.md](SPEC.md).

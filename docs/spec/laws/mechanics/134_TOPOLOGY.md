@@ -9,7 +9,7 @@
 | Color | SLATE |
 | Status | wired |
 | Solver gate references | 1 |
-| Help source | MECHANICS_HELP |
+| Help source | LAW_HELP_DB |
 
 ## Parameters
 
@@ -26,7 +26,7 @@
 
 ## Implementation evidence
 
-[src/physics/lawgroups/mechanicsLaws.js](../../../../src/physics/lawgroups/mechanicsLaws.js)
+[src/physics/lawgroups/mechanicsHelp.js](src/physics/lawgroups/mechanicsHelp.js), [src/physics/solver.js](src/physics/solver.js)
 
 ## Verification evidence
 
@@ -35,4 +35,4 @@
 
 ## Interpretation boundary
 
-This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/lawgroups/SPEC.md](../../../../src/physics/lawgroups/SPEC.md).
+This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/solver.js](src/physics/solver.js) and [SPEC.md](SPEC.md).

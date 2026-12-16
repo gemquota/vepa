@@ -54,14 +54,14 @@ function applyConsciousness(view, iBase, k) {
  * Within twice the NEIGHBORHOOD_RADIUS, gently align this particle's velocity
  * toward the neighbor's velocity (awareness at a distance).
  */
-function applyPerception(view, iBase, jBase, dist, k) {
+function applyPerception(view, iBase, jBase, dist, k, out) {
   const radius = view[iBase + S.DNA_CACHE_START + D.NEIGHBORHOOD_RADIUS];
   if (!(dist < radius * 2)) return null;
-  return {
-    ax: nanGuard((view[jBase + S.VEL_X] - view[iBase + S.VEL_X]) * 0.01 * k),
-    ay: nanGuard((view[jBase + S.VEL_Y] - view[iBase + S.VEL_Y]) * 0.01 * k),
-    az: nanGuard((view[jBase + S.VEL_Z] - view[iBase + S.VEL_Z]) * 0.01 * k),
-  };
+  const ax = nanGuard((view[jBase + S.VEL_X] - view[iBase + S.VEL_X]) * 0.01 * k);
+  const ay = nanGuard((view[jBase + S.VEL_Y] - view[iBase + S.VEL_Y]) * 0.01 * k);
+  const az = nanGuard((view[jBase + S.VEL_Z] - view[iBase + S.VEL_Z]) * 0.01 * k);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**
@@ -69,7 +69,7 @@ function applyPerception(view, iBase, jBase, dist, k) {
  * When PHASE_1 values are close (< 0.3), pull velocities together and move
  * both phases toward the pair mean (resonant entrainment).
  */
-function applySynchronicity(view, iBase, jBase, k) {
+function applySynchronicity(view, iBase, jBase, k, out) {
   const p1i = view[iBase + S.PHASE_1];
   const p1j = view[jBase + S.PHASE_1];
   if (!(Math.abs(p1i - p1j) < 0.3)) return null;
@@ -77,10 +77,10 @@ function applySynchronicity(view, iBase, jBase, k) {
   const t = clamp(k, 0, 1);
   view[iBase + S.PHASE_1] = nanGuard(p1i + (mean - p1i) * t);
   view[jBase + S.PHASE_1] = nanGuard(p1j + (mean - p1j) * t);
-  return {
-    ax: nanGuard((view[jBase + S.VEL_X] - view[iBase + S.VEL_X]) * 0.02 * k),
-    ay: nanGuard((view[jBase + S.VEL_Y] - view[iBase + S.VEL_Y]) * 0.02 * k),
-    az: nanGuard((view[jBase + S.VEL_Z] - view[iBase + S.VEL_Z]) * 0.02 * k),
-  };
+  const ax = nanGuard((view[jBase + S.VEL_X] - view[iBase + S.VEL_X]) * 0.02 * k);
+  const ay = nanGuard((view[jBase + S.VEL_Y] - view[iBase + S.VEL_Y]) * 0.02 * k);
+  const az = nanGuard((view[jBase + S.VEL_Z] - view[iBase + S.VEL_Z]) * 0.02 * k);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 export { applyConsciousness, applyPerception, applySynchronicity };

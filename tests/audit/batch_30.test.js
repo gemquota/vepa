@@ -92,11 +92,13 @@ describe('Batch 30 — UNCERTAINTY / TELEPORT / OBSERVER / PLANCK (indices 116-1
     // Direct: trigger draw 0.001 < 0.002·k; jitter draws 0.9.
     const buf = new Float32Array(2 * PARTICLE_STRIDE);
     buf[base(0) + S.POS_X] = 100; buf[base(0) + S.POS_Y] = 100; buf[base(0) + S.POS_Z] = 100;
+    buf[base(0) + S.MASS] = 1;
     buf[base(0) + S.VEL_X] = 2;
     buf[base(0) + S.ENERGY] = 100;
     buf[base(0) + S.ENTANGLE_ID] = 1;
     buf[base(0) + S.ENTANGLE_PHASE] = 1;
     buf[base(1) + S.POS_X] = 300; buf[base(1) + S.POS_Y] = 100; buf[base(1) + S.POS_Z] = 100;
+    buf[base(1) + S.MASS] = 1;
     buf[base(1) + S.ENERGY] = 100;
     buf[base(1) + S.ENTANGLE_ID] = 0;
     buf[base(1) + S.ENTANGLE_PHASE] = 1;

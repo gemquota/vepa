@@ -30,13 +30,9 @@ Stable macro-structures are rarely the result of a single parameter. They emerge
 *   **The Fix:** Synchronize them. **Signal Response** allows one particle's state change to trigger its neighbors. When tuned correctly, you can create "Traveling Waves" or "Heartbeats" that ripple across an entire colony.
 *   **Recipe for Neural Nets:** `Pulse Rate: 0.1` | `Signal Resp: 1.5` | `Alpha: 0.4`.
 
-### D. The Boundary Condition (Wrap vs. Solid vs. Void vs. Sticky)
-*   **The Problem:** Toroidal wrapping (Periodic) is great for infinite fields but bad for simulating containers or "Leaking" systems.
-*   **The Fix:** Use the cycling **WRAP** law to shift topology:
-    *   **Periodic:** Infinite toroidal space (Screen wrap).
-    *   **Solid:** Elastic bounce at boundaries for high-pressure containment.
-    *   **Void:** Open system where matter "evaporates" out of bounds.
-    *   **Sticky:** Zero-velocity adhesion at the edge of space.
+### D. The Boundary Condition (`TOROIDAL EDGES` & `WALLS`)
+*   **The Problem:** Toroidal wrapping (Periodic) is great for infinite fields but bad for simulating bounded containers.
+*   **The Fix:** Boundary wrapping moved out of the 136-law bitmask (law bit `3` is now **BUOYANCY**) into the **TOROIDAL EDGES** toggle under `SETUP > WORLD` (`1` = periodic toroidal space; `0` = soft-bounded container where `z = 0` acts as a physical ground under `PLANETARY`). Add a **WALLS** preset (`border` / `ring` / `cross`) with `COLL` enabled for impassable internal barriers.
 
 ### The Dish as a Medium (v8.2 — SETUP > WORLD > ENVIRONMENT > MEDIUM)
 *   **The Idea:** the world is more than a box — a coarse 3D field grid
@@ -178,13 +174,17 @@ Stable macro-structures are rarely the result of a single parameter. They emerge
 *   **Barriers fence:** each BARRIER writes impassable wall cells at the
     territory's corners — real walls the COLL law respects.
 
-### E. The Categorical Law Colors
-Laws are now color-coded by category to help you navigate the system status at a glance:
-*   **BLUE (Physics):** Gravity, Drag, Entropy, Wrap, Collision, Accretion, Planetary.
-*   **GREEN (Biology):** Life, Glow, Affinity, Repro, Track, Senescence, Energy, Radiation, Genotype, Phenotype.
-*   **PURPLE (Chemistry):** Catalysis, Solvation, Acidity, Oxidation, Poly, Isomerization, Chirality, Crystallization.
-*   **ORANGE (Thermodynamics):** Heat, Cold, Convection, Radiation, Phase changes.
-*   **RED (Metaphysics):** Time Dilation, Dimensionality, Chaos, Order, Fate, Will, Soul, Mind.
+### E. The Categorical Law Colors (9 Categories × 136 Laws)
+Laws are color-coded across an 8-point spectrum plus the separated slate-grey **Mechanics** category in `src/constants.js` (`LAW_CATEGORIES`):
+*   **RED (Physics, 16):** Gravity, Drag, Entropy, Buoyancy, Collision, Accretion, Planetary, Void, Bond, Singularity, Tide, Friction, Horizon, Radiation Pressure, Mass Inertia, Field.
+*   **ORANGE (Biology, 16):** Life, Glow, Affinity, Repro, Track, Senescence, Energy, Radiation, Genotype, Phenotype, Predation, Symbiosis, Parasite, Hibernation, Immunity, Speciation.
+*   **YELLOW (Chemistry, 16):** Catalysis, Solvation, Acidity, Oxidation, Polymer, Isomerization, Chirality, Crystallization, Reduction, Alloy, Electrolysis, Photolysis, Precipitation, Neutralization, Stoichiometry, Autocatalysis.
+*   **GREEN (Thermodynamics, 16):** Heat, Cold, Convection, Phase Radiation, Sublimation, Melt, Boil, Condense, Deposit, Exothermic, Adiabatic, Compression, Expansion, Equilibrium, Latent Heat, Runaway.
+*   **TEAL (Metaphysics, 16):** Time Dilation, Dimensionality, Chaos, Order, Fate, Will, Soul, Mind, Telepathy, Clairvoyance, Precognition, Astral, Consciousness, Perception, Synchronicity, Karma.
+*   **BLUE (Electromagnetism, 16):** Charge, Electric Field, Current, Resistance, Capacitance, Inductance, Magnetism, Resonance, Flux, Ionization, Discharge, Plasma, Superconductivity, Antenna, Shielding, Polarization.
+*   **VIOLET (Information, 16):** Comms, Memory, Pattern, Stigmergy, Signal Boost, Learn, Symbol, Metric, Predict, Code, Protocol, Feedback, Language, Culture, Navigation, Encryption.
+*   **PURPLE (Quantum, 16):** Entanglement, History, Superposition, Tunneling, Decoherence, Wave-Particle, Uncertainty, Teleport, Observer, Planck, Coherence, Bosonic, Fermionic, Spin, Spectral, Antimatter.
+*   **SLATE (Mechanics, 8):** Kinematics, Dynamics, Statics, Inertia, Constraint, Conservation, Topology, Adhesion.
 
 ### F. Evolutionary Coloring
 Color in VEPA is now a direct indicator of genetic history and stability:
@@ -215,7 +215,7 @@ next worker tick. Hosts without SharedArrayBuffer use the safe synchronous
 fallback, so reducing `MAX INTERACTIONS` or `NEIGHBOR BUFFER` in
 SETUP → WORLD → PERFORMANCE may be necessary.
 
-Use `/bench-report/` to compare the default profile with all 128 laws across
+Use `/bench-report/` to compare the default profile with all 136 laws across
 full-stress populations. The per-law table reports standalone time separately
 from “Saved if OFF”; leave-one-out values overlap when laws share neighbor and
 clumping work, so those percentages are not expected to sum to 100%.
@@ -228,6 +228,8 @@ The **CHAOS** system is your primary tool for "Forced Evolution."
 
 *   **Rule Drifting:** By enabling chaos on **DNA Rules** only, you can find "Island States" of stability that you would never have tuned manually. If a stable structure forms during a chaos drift, immediately **Stop** the drift to "Fossilize" the laws.
 *   **Selective Extinction:** Use a high **Death Rate** in the Biology tab combined with high **Mutation**. This creates a "Red Queen" race where only species that reproduce fast enough and mutate into stable configurations survive the baseline attrition.
+*   **Multiplex POP SCALE & Shard Sharding (1%–100%, up to 256×):** Chaos Multiplex opens by default as a 3×5 (15-shard) grid at 5% **POP SCALE**. Lowering **POP SCALE** shrinks both shard particle count and shard world size proportionally ($\propto \sqrt[3]{\text{scale}}$) to preserve true spatial density, while automatically rescaling coordinates when importing winning shards back into the full world. Scaling above 16 shards (up to `16×16 = 256`) engages **Shard Sharding**: compact `maxCount`-sized buffers, a shared clip-isolated Tile-Atlas canvas, per-shard field persistence, and **SHARD MODE** (`AUTO` multi-worker pool / `BATCHED` round-robin time-slicing bounded by `SLICE SIZE` and `FRAME BUDGET` / `SYNC ALL`).
+*   **Multiplex Presets (Long-Press `⚛️`):** Short-clicking `⚛️` opens the full Chaos Multiplex setup modal; **long-pressing `⚛️`** opens the **Multiplex Presets** picker for instant launch or `⚙` customization. Presets include **5×10 SMOOTH SWARM** (50 varied futures at 1% POP SCALE, `shardMaxInteractions: 64`, eco rendering, and frame-budget pacing), **3×5 CLASSIC DISH**, **4×4 DNA LAB**, **6×6 LAW CRUCIBLE**, **8×8 AUTO EVOLUTION**, and **10×10 MEGA ATLAS**.
 
 ---
 
@@ -255,11 +257,10 @@ Managing a **Singularity** (Black Hole) is an advanced architect's most dangerou
 
 ---
 
-## 📚 Further Research: The Encyclopedia
+## 📚 Further Research: Specifications & Law Reference
 
-For those requiring a total technical breakdown of the engine's core constants, refer to the **Expanded Physics Encyclopedia**:
+For the live contract breakdown across all 136 laws, 64 DNA parameters, and simulation modules, refer to:
 
-*   **[Batch 01: World Physics Core](./docs/expansion/batches/batch_01.md)**: count, G, dt, globalViscosity, spawnRate, temperature.
-*   **[Batch 02: World Environment: Spatial](./docs/expansion/batches/batch_02.md)**: pressure, windX/Y/Z, dimX/Y (World Dimensions).
-
-These volumes contain Advanced and Expert-level deep dives into implementation logic and emergent system behaviors.
+*   **[Technical Specification Index](./docs/spec/README.md)**: architecture, state, UI, testing, and traceability generated from source.
+*   **[Law Catalog & 4-Tier Help Reference](./docs/spec/laws/index.md)**: category overviews and per-law documentation (`src/constants.js`).
+*   **[Law Category Audit Ensemble](./docs/audit/laws/a3/all_category_docs.md)**: category-level audit notes across all simulated domains.

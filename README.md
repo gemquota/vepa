@@ -8,8 +8,8 @@
   current: **9.1.2** (legacy label `4.9.5`). Retroactive mapping of the v4 line:
   old `4.M.N` → `M.N.0`; see `CHANGELOG.md` and `AGENTS.md` §10.4.
 - **Commits:** [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/)
-  — `<type>(<scope>): <description>`, release commits `chore(release): v7.0.0`,
-  tags `v7.0.0`.
+  — `<type>(<scope>): <description>`, release commits `chore(release): v<version>`,
+  tags `v<version>`.
 
 VEPA4 is the next major version of the emergent physics simulation. It forks
 the v3 modular recreation and completes the integration gap identified in the
@@ -24,7 +24,7 @@ explicit law.
 npm install
 npm run dev    # Dev server with COOP/COEP headers
 npm run build  # Production build
-npm test       # Unit tests (88 files / 870 tests; see current pass/fail output)
+npm test       # Unit & audit tests (88 files / 874 tests via Vitest)
 npm run spec:generate # Generate the hierarchical docs/spec tree
 npm run spec:check    # Fail when generated specifications drift
 ```
@@ -33,28 +33,26 @@ npm run spec:check    # Fail when generated specifications drift
 
 | Platform | URL | Notes |
 |----------|-----|-------|
-| Vercel (production) | https://vepa-v4.vercel.app/ | COOP/COEP headers served — `SharedArrayBuffer` enabled; true memory model |
-| GitHub Pages | https://gemquota.github.io/vepa/vepar/ | No COOP/COEP on Pages — runs ArrayBuffer fallback |
-| Vercel (historical Seven deployment) | https://vepa-seven.vercel.app/ | Later v8.16-era deployment recorded in `CHANGELOG.md`; not the current repository-root production URL |
+| Vercel (production) | https://vepa-seven.vercel.app/ | COOP/COEP headers served — `SharedArrayBuffer` enabled; true memory model |
+| GitHub Pages | https://gemquota.github.io/vepa/ | No COOP/COEP on Pages — runs ArrayBuffer fallback |
 
-Vercel deploys from the repo root using `vercel.json` (static build, root base,
-COOP/COEP headers). GitHub Pages previously deployed via `.github/workflows/deploy.yml`
-(base `/vepa/vepar/`); that workflow was archived with the legacy trees on
-2026-08-10 — re-add it with a root layout (base `/vepa/`) when Pages deploys
-are wanted again. The vite base switches on `VERCEL=1`.
+Vercel deploys from the repo root using `vercel.json` (static build, root base `'/'`,
+COOP/COEP headers). GitHub Pages deploys via `.github/workflows/deploy.yml`
+(`VITE_BASE=/vepa/`, `gh-pages` branch). Local dev (`npm run dev`) serves at `/`
+on `0.0.0.0:3000`.
 
 ### Run from anywhere
 
 The repo-root launcher `./vepa4` works from any directory (no `cd` needed):
 
 ```bash
-/path/to/vepa-feature-nuclear-rewrite/vepa4 dev      # start dev server (port 5180)
-/path/to/vepa-feature-nuclear-rewrite/vepa4 dev 8080 # custom port
-/path/to/vepa-feature-nuclear-rewrite/vepa4 build    # production build
-/path/to/vepa-feature-nuclear-rewrite/vepa4 preview  # serve the build
-/path/to/vepa-feature-nuclear-rewrite/vepa4 test     # unit tests
-/path/to/vepa-feature-nuclear-rewrite/vepa4 syntax   # node --check all JS
-/path/to/vepa-feature-nuclear-rewrite/vepa4 bench    # headless solver benchmark (--laws / --all / --json)
+./vepa4 dev      # start dev server (default port 5180)
+./vepa4 dev 8080 # custom port
+./vepa4 build    # production build
+./vepa4 preview  # serve the build
+./vepa4 test     # unit & audit tests
+./vepa4 syntax   # node --check all src/*.js
+./vepa4 bench    # headless solver benchmark (--laws / --all / --json)
 ```
 
 The exhaustive technical specification tree is generated under [`docs/spec/`](docs/spec/README.md). It separates architecture, UI (`general`, `appearance`, `function`, and surfaces), simulation (`solver`, fields, lifecycle, and similar concepts), state, law records, source inventory, testing, operations, traceability, and review findings. Regenerate it with `npm run spec:generate`; use `npm run spec:check` in verification or CI. The generated tree describes the current source contracts; it is not a substitute for the runtime test result.
@@ -190,12 +188,12 @@ src/
 ├── core/           # EventBus, PRNG
 ├── state/          # ParticleBuffer, LawState, RuntimeConfig, Presets
 ├── dna/            # DNABuffer, Expression (phenotype)
-├── physics/        # SpatialGrid, Laws (+signal system), Synergy, Solver
+├── physics/        # SpatialGrid, Fields, Laws (+signal), Lawgroups, Solver, WebGPU/FMM prototypes
 ├── render/         # Canvas2D Renderer, SpriteSync
-├── ui/             # HUD, Law/World/Intel/Species/DNA/Narrative panels
-├── engines/        # Insight, Narrative, Goal, Lineage, Timeline (wired)
-├── worker/         # Physics Web Worker (fallback path)
-├── constants.js    # All indexes, ranges, defaults, LAW_HELP_DB
+├── ui/             # HUD, Law/World/Intel/Species/DNA/Narrative/Eco/Group panels
+├── engines/        # Insight, Narrative, Goal, Lineage, Timeline, Speciation, Eco, Epoch, Agency
+├── worker/         # Physics Web Worker (SharedArrayBuffer primary path + CPU fallback)
+├── constants.js    # All indexes, ranges, defaults, LAW_HELP_DB (136 laws across 9 categories)
 └── main.js         # Bootstrap, orchestration, engine wiring
 ```
 
@@ -208,7 +206,9 @@ choice persists.
 
 ## Docs
 
-- `SPEC.md` — feature specification for v4
-- `PLAN.md` — implementation plan
+- `SPEC.md` — architecture & feature specification
+- `PLAN.md` — implementation plan and milestone notes
+- `GUIDE.md` — user-facing architect's design guide
 - `CHANGELOG.md` — version history
-- `../audit/FULL_AUDIT_2026-08-01.md` — the audit that scoped this release
+- `docs/spec/README.md` — generated hierarchical technical specification tree
+- `docs/audit/` — law audit notes and ensemble checks

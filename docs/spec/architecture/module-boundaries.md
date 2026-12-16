@@ -4,19 +4,19 @@
 
 | Area | Files | Exports | Imports | Law references |
 | --- | --- | --- | --- | --- |
-| Application | 24 | 153 | 82 | 144 |
-| Benchmark | 2 | 0 | 17 | 0 |
-| Documentation | 416 | 0 | 0 | 896 |
-| Repository | 11 | 0 | 2 | 0 |
-| Runtime | 1 | 0 | 5 | 0 |
-| Simulation | 19 | 205 | 40 | 229 |
-| State | 20 | 133 | 24 | 0 |
-| Testing | 91 | 13 | 504 | 230 |
-| Ui | 17 | 42 | 46 | 0 |
+| Application | 27 | 150 | 88 | 323 |
+| Benchmark | 2 | 0 | 13 | 9 |
+| Documentation | 1 | 0 | 0 | 47 |
+| Repository | 7 | 2 | 2 | 1 |
+| Runtime | 2 | 0 | 4 | 14 |
+| Simulation | 22 | 169 | 51 | 320 |
+| State | 22 | 148 | 28 | 131 |
+| Testing | 91 | 9 | 519 | 389 |
+| Ui | 17 | 44 | 42 | 296 |
 
 ## Boundary observations
 
 - The solver imports shared law primitives and category lawgroups, so law records must be reviewed with dispatch evidence.
-- The active law mask has a fifth penta word for indexes 128-135, while older prose describes four words and 128 laws.
-- The UI reads the canonical help object and overlays supplemental patches at runtime.
+- The active law mask uses 5 Uint32 words (`lowFlags`, `highFlags`, `extFlags`, `quadFlags`, `pentaFlags`) for 136 laws.
+- All 136 law help records live canonically in `LAW_HELP_DB` (with Mechanics entries authored in `mechanicsHelp.js` and spread into `LAW_HELP_DB`).
 - Package lock metadata is checked independently because it can drift from package.json during uncommitted work.

@@ -35,16 +35,16 @@ function applyParasite(view, iBase, jBase, k) {
   return null;
 }
 
-function applyHibernation(view, iBase, k) {
+function applyHibernation(view, iBase, k, out) {
   const energy = view[iBase + S.ENERGY];
   if (energy >= 30) return null;
   view[iBase + S.ENERGY] = clamp(nanGuard(energy + 0.05 * k), 0, 30);
   const damp = 0.2 * k;
-  return {
-    ax: nanGuard(-view[iBase + S.VEL_X] * damp),
-    ay: nanGuard(-view[iBase + S.VEL_Y] * damp),
-    az: nanGuard(-view[iBase + S.VEL_Z] * damp),
-  };
+  const ax = nanGuard(-view[iBase + S.VEL_X] * damp);
+  const ay = nanGuard(-view[iBase + S.VEL_Y] * damp);
+  const az = nanGuard(-view[iBase + S.VEL_Z] * damp);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 function applyImmunity(view, iBase, k) {

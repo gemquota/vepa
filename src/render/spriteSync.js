@@ -10,7 +10,8 @@
 // and routes accordingly.
 // ============================================================================
 
-import { STRIDE_INDEXES, LAW_INDEXES, LAW_CATEGORIES } from '../constants.js';
+import { LAW_INDEXES } from '../constants.js';
+import { isSet } from '../state/lawState.js';
 import { renderFrame } from './renderer.js';
 
 // ── Public API ─────────────────────────────────────────────────────────────
@@ -62,7 +63,7 @@ function syncCanvas2D(renderer, particleBuffer, particleCount, stride, worldSize
     renderFrame(renderer, particleBuffer, particleCount, stride, worldSize);
 
     // ── Post-draw law effects ──
-    if (lawState && isLawActive(lawState, LAW_INDEXES.GLOW)) {
+    if (lawState && isSet(lawState, LAW_INDEXES.GLOW)) {
         // GLOW law: warm additive lift over the finished frame (subtle, so
         // it doesn't wash out the motion trails).
         ctx.save();
@@ -99,16 +100,27 @@ function syncPixiJS(_renderer, _particleBuffer, _particleCount, _stride, _worldS
     // When implemented, this function will be the hot loop for visual sync.
 }
 
-// ── Law Utilities ──────────────────────────────────────────────────────────
+const _overlayGradCache = new WeakMap();
 
-/**
- * Check if a specific law is active in the bitmask state.
- */
-function isLawActive(lawState, lawIndex) {
-    if (lawIndex < 32) {
-        return (lawState.lowFlags[0] & (1 << lawIndex)) !== 0;
-    }
-    return (lawState.highFlags[0] & (1 << (lawIndex - 32))) !== 0;
+function getOverlayGradients(ctx, width, height) {
+    let entry = _overlayGradCache.get(ctx);
+    if (entry && entry.w === width && entry.h === height) return entry;
+    const minDim = Math.min(width, height);
+    const maxDim = Math.max(width, height);
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+
+    const timeGrad = ctx.createRadialGradient(cx, cy, minDim * 0.3, cx, cy, maxDim * 0.7);
+    timeGrad.addColorStop(0, 'rgba(30, 60, 120, 0)');
+    timeGrad.addColorStop(1, 'rgba(30, 60, 120, 0.08)');
+
+    const soulGrad = ctx.createRadialGradient(cx, cy, minDim * 0.4, cx, cy, maxDim * 0.75);
+    soulGrad.addColorStop(0, 'rgba(80, 30, 120, 0)');
+    soulGrad.addColorStop(1, 'rgba(80, 30, 120, 0.06)');
+
+    entry = { w: width, h: height, timeGrad, soulGrad };
+    _overlayGradCache.set(ctx, entry);
+    return entry;
 }
 
 /**
@@ -120,48 +132,43 @@ function isLawActive(lawState, lawIndex) {
  * @param {CanvasRenderingContext2D} ctx
  * @param {number} width
  * @param {number} height
- * @param {object} lawState - { lowFlags, highFlags }
+ * @param {object} lawState - 5-word bitmask state
  */
 function drawLawOverlays(ctx, width, height, lawState) {
+    const chaosOn = isSet(lawState, LAW_INDEXES.CHAOS);
+    const timeOn = isSet(lawState, LAW_INDEXES.TIME_DILATION);
+    const soulOn = isSet(lawState, LAW_INDEXES.SOUL_LAW);
+    if (!chaosOn && !timeOn && !soulOn) return;
+
     ctx.save();
 
-    // CHAOS law: subtle scanline interference pattern
-    if (isLawActive(lawState, LAW_INDEXES.CHAOS)) {
+    // CHAOS law: subtle scanline interference pattern (batched single path)
+    if (chaosOn) {
         ctx.globalAlpha = 0.04;
         ctx.strokeStyle = '#ff4444';
         ctx.lineWidth = 1;
+        ctx.beginPath();
         for (let y = 0; y < height; y += 4) {
             if (Math.random() > 0.7) {
-                ctx.beginPath();
                 ctx.moveTo(0, y);
                 ctx.lineTo(width, y);
-                ctx.stroke();
             }
         }
+        ctx.stroke();
     }
 
-    // TIME_DILATION law: faint blue vignette suggesting temporal distortion
-    if (isLawActive(lawState, LAW_INDEXES.TIME_DILATION)) {
-        const grad = ctx.createRadialGradient(
-            width * 0.5, height * 0.5, Math.min(width, height) * 0.3,
-            width * 0.5, height * 0.5, Math.max(width, height) * 0.7
-        );
-        grad.addColorStop(0, 'rgba(30, 60, 120, 0)');
-        grad.addColorStop(1, 'rgba(30, 60, 120, 0.08)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, width, height);
-    }
-
-    // SOUL_LAW law: ethereal purple mist at screen edges
-    if (isLawActive(lawState, LAW_INDEXES.SOUL_LAW)) {
-        const grad = ctx.createRadialGradient(
-            width * 0.5, height * 0.5, Math.min(width, height) * 0.4,
-            width * 0.5, height * 0.5, Math.max(width, height) * 0.75
-        );
-        grad.addColorStop(0, 'rgba(80, 30, 120, 0)');
-        grad.addColorStop(1, 'rgba(80, 30, 120, 0.06)');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, width, height);
+    if (timeOn || soulOn) {
+        const grads = getOverlayGradients(ctx, width, height);
+        // TIME_DILATION law: faint blue vignette suggesting temporal distortion
+        if (timeOn) {
+            ctx.fillStyle = grads.timeGrad;
+            ctx.fillRect(0, 0, width, height);
+        }
+        // SOUL_LAW law: ethereal purple mist at screen edges
+        if (soulOn) {
+            ctx.fillStyle = grads.soulGrad;
+            ctx.fillRect(0, 0, width, height);
+        }
     }
 
     ctx.restore();

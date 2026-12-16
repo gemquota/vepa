@@ -168,9 +168,10 @@ function syncPhysicsWorker() {
 
 function finishPhysicsTick(tickStart, offspring = null) {
     // Population and intelligence remain on the main thread, but run once per
-    // completed worker tick rather than once per animation frame. This keeps
+    // completed solver tick rather than once per animation frame. This keeps
     // reproduction, analytics, and HUD state coherent while
     // the render loop remains free to paint between worker responses.
+    tick++;
     advancePopulation(offspring);
     updateIntelligence();
     perfTickMs = emaPerf(perfTickMs, performance.now() - tickStart);
@@ -197,10 +198,6 @@ function handleWorkerTick(message) {
 
 function solve(...args) {
     if (physicsWorker && workerReady && !workerFailed) {
-        // The legacy render-loop bookkeeping still runs after this queue call;
-        // cancel its local tick increment on every in-flight frame while the
-        // worker owns the actual solver completion.
-        tick = Math.max(0, tick - 1);
         if (!workerBusy) {
             workerBusy = true;
             _workerTickInFlight = true;
@@ -323,9 +320,10 @@ async function boot() {
         dna: dnaBuffer,
         laws: lawState,
         speciesCount,
+        worldSize,
     }), (shard) => {
         // Import the selected multiplex shard into the main world.
-        const imported = copyShardToWorld(shard, { view: particleView, dna: dnaBuffer, laws: lawState });
+        const imported = copyShardToWorld(shard, { view: particleView, dna: dnaBuffer, laws: lawState, worldSize });
         particleCount = imported.count;
         speciesCount = imported.speciesCount;
         resetOffspringRing();
@@ -336,6 +334,7 @@ async function boot() {
         logDebug(`multiplex import: ${imported.count} particles / ${imported.speciesCount} species`);
     });
     window.openChaosMultiplex = () => { if (multiplexController) multiplexController.openModal(); };
+    window.openChaosMultiplexPresets = () => { if (multiplexController) multiplexController.openPresetMenu(); };
     bus.on('multiplex:started', () => {
         paused = true;
         bus.emit('sim:paused', { paused: true });
@@ -1404,8 +1403,8 @@ function renderLoop(now) {
         perfRenderMs = emaPerf(perfRenderMs, loopEnd - stepEnd);
         perfFrameMs = emaPerf(perfFrameMs, loopEnd - loopStart);
         const mx = multiplexController.mx || {};
-        // summarizeMultiplex scans every shard particle — throttle to ~5 Hz.
-        if (frameCount % 12 === 0) updateLiveStats({
+        // summarizeMultiplex scans every shard particle — throttle to ~2.5 Hz.
+        if (frameCount % 24 === 0) updateLiveStats({
             fps,
             tick: mx.tick || 0,
             particles: summarizeMultiplex(mx).alive,
@@ -1424,26 +1423,10 @@ function renderLoop(now) {
     // Main-thread physics
     if (particleView) {
         const tickStart = performance.now();
-        solve(particleView, particleCount, PARTICLE_STRIDE, lawState, dnaBuffer, worldSize, DT * runtimeConfig.simSpeed, rng);
-        spawnOffspring();
-        // Regular population feed — SPAWN_RATE particles per second, placed
-        // randomly within the configured initial spawn distribution.
-        // Capped by MAX_POP (soft cap) and PARTICLE_COUNT (hard cap).
-        const caps = spawnCaps(worldParams);
-        if (spawnRate > 0 && particleCount < caps.softCap) {
-            spawnAccumulator += spawnRate * (DT * runtimeConfig.simSpeed);
-            while (spawnAccumulator >= 1 && particleCount < caps.softCap) {
-                spawnAccumulator -= 1;
-                spawnSingleParticle(
-                    Math.floor(prng.nextFloat(0, speciesCount)),
-                    sampleSpawnPosition(worldParams, worldSize, prng),
-                );
-            }
+        const stepped = solve(particleView, particleCount, PARTICLE_STRIDE, lawState, dnaBuffer, worldSize, DT * runtimeConfig.simSpeed, rng);
+        if (stepped) {
+            finishPhysicsTick(tickStart);
         }
-        tick++;
-        updateIntelligence();
-        perfTickMs = emaPerf(perfTickMs, performance.now() - tickStart);
-        updateLiveStats({ fps, tick, particles: particleCount, species: speciesCount, laws: getLawCount(lawState), frameMs: perfFrameMs, tickMs: perfTickMs, renderMs: perfRenderMs });
         // On-screen canvas debug overlay (first 2 seconds, debug overlay only)
         if (isDebugVisible() && tick <= 130) {
             const dbg = renderer.ctx;
@@ -1485,7 +1468,6 @@ function renderLoop(now) {
                 dbg.restore();
             }
         }
-        bus.emit('physics:tick', { tick, buffer: particleBuffer, particleCount, speciesCount });
     }
 
     } // end if (!paused)

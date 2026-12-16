@@ -172,6 +172,14 @@ function ensureFmmOutputs(n) {
 }
 const _affOut = { ax: 0, ay: 0, az: 0 };
 const _stigOut = { ax: 0, ay: 0, az: 0 };
+const _lawOut = { ax: 0, ay: 0, az: 0 };
+const _mindOut = { ax: 0, ay: 0, az: 0, signalBoost: 0 };
+const _fieldOut = { ax: 0, ay: 0, az: 0 };
+const _wellOut = { ax: 0, ay: 0, az: 0 };
+const _wallOut = { px: 0, py: 0, pz: 0, vx: 0, vy: 0, vz: 0 };
+const _portalOut = { x: 0, y: 0, z: 0 };
+const _dnaI = new Float32Array(42);
+const _dnaJ = new Float32Array(42);
 
 // ── Per-law timing instrumentation (bench mode) ──
 // When BENCH_LAW_TIMING is enabled, the solver records per-law elapsed time
@@ -318,14 +326,16 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
   // walls are additionally gated by the COLL hard-matter toggle.
   const fieldsOn = fieldsEnabled(WP);
   let fieldSystem = null;
-  if (fieldsOn) fieldSystem = ensureFields(worldSize, WP);
+  if (fieldsOn) {
+    fieldSystem = ensureFields(worldSize, WP);
+    // Advance the medium once per solve (ambient seeding + diffusion/decay + advection).
+    advanceFields(fieldSystem, dt, WP);
+  }
 
   // Fate clock — advances once per tick so species destiny points wander.
   advanceFateClock(dt);
 
-  // Reusable DNA cache array (avoids allocation per particle)
-  const dnaI = new Array(42);
-  const _dnaJ = new Array(42);
+  const dnaI = _dnaI;
 
   // Per-law timing: start the tick clock if bench mode is active.
   if (_benchMode) {
@@ -507,6 +517,214 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     _gpuFx = _gpuRes.fx; _gpuFy = _gpuRes.fy; _gpuFz = _gpuRes.fz;
   }
 
+  // Hoisted per-tick law flags, synergies, category group guards, and runtime/WP scalars
+  const on_GRAV = active[LAW_INDEXES.GRAV];
+  const on_COLL = active[LAW_INDEXES.COLL];
+  const on_ACCR = active[LAW_INDEXES.ACCR];
+  const on_STOICHIOMETRY = active[LAW_INDEXES.STOICHIOMETRY];
+  const on_WAVE_PARTICLE = active[LAW_INDEXES.WAVE_PARTICLE];
+  const on_BOND = active[LAW_INDEXES.BOND];
+  const on_POLYMER = active[LAW_INDEXES.POLYMER];
+  const hasBondOrPolymer = on_BOND || on_POLYMER;
+  const on_AFFINITY = active[LAW_INDEXES.AFFINITY];
+  const on_CATALYSIS_LAW = active[LAW_INDEXES.CATALYSIS_LAW];
+  const on_SOLVATION = active[LAW_INDEXES.SOLVATION];
+  const on_ACIDITY = active[LAW_INDEXES.ACIDITY];
+  const on_CRYSTALLIZATION = active[LAW_INDEXES.CRYSTALLIZATION];
+  const hasChemMod = on_CATALYSIS_LAW || on_SOLVATION || on_ACIDITY || on_CRYSTALLIZATION;
+  const on_REDUCTION = active[LAW_INDEXES.REDUCTION];
+  const on_ALLOY = active[LAW_INDEXES.ALLOY];
+  const on_HEAT = active[LAW_INDEXES.HEAT];
+  const on_COLD = active[LAW_INDEXES.COLD];
+  const on_ORDER = active[LAW_INDEXES.ORDER];
+  const on_SOUL_LAW = active[LAW_INDEXES.SOUL_LAW];
+  const on_MIND = active[LAW_INDEXES.MIND];
+  const on_ENERGY = active[LAW_INDEXES.ENERGY];
+  const on_CHIRALITY = active[LAW_INDEXES.CHIRALITY];
+  const on_COMMS = active[LAW_INDEXES.COMMS];
+  const on_TRACK = active[LAW_INDEXES.TRACK];
+  const on_PREDATION = active[LAW_INDEXES.PREDATION];
+  const on_TELEPATHY = active[LAW_INDEXES.TELEPATHY];
+  const on_CLAIRVOYANCE = active[LAW_INDEXES.CLAIRVOYANCE];
+  const on_PRECOGNITION = active[LAW_INDEXES.PRECOGNITION];
+  const on_CHARGE_LAW = active[LAW_INDEXES.CHARGE_LAW];
+  const on_CAPACITANCE = active[LAW_INDEXES.CAPACITANCE];
+  const on_MAGNETISM = active[LAW_INDEXES.MAGNETISM];
+  const on_RESONANCE = active[LAW_INDEXES.RESONANCE];
+  const on_FLUX = active[LAW_INDEXES.FLUX];
+  const on_INDUCTANCE = active[LAW_INDEXES.INDUCTANCE];
+  const on_CURRENT = active[LAW_INDEXES.CURRENT];
+  const on_IONIZATION = active[LAW_INDEXES.IONIZATION];
+  const on_DISCHARGE = active[LAW_INDEXES.DISCHARGE];
+  const on_SYMBOL = active[LAW_INDEXES.SYMBOL];
+  const on_METRIC = active[LAW_INDEXES.METRIC];
+  const on_PREDICT = active[LAW_INDEXES.PREDICT];
+  const on_PATTERN = active[LAW_INDEXES.PATTERN];
+  const on_STIGMERGY = active[LAW_INDEXES.STIGMERGY];
+  const on_LEARN = active[LAW_INDEXES.LEARN];
+  const on_MEMORY = active[LAW_INDEXES.MEMORY];
+  const on_CODE = active[LAW_INDEXES.CODE];
+  const on_PROTOCOL = active[LAW_INDEXES.PROTOCOL];
+  const on_SIGNAL_BOOST = active[LAW_INDEXES.SIGNAL_BOOST];
+  const on_SUPERCONDUCTIVITY = active[LAW_INDEXES.SUPERCONDUCTIVITY];
+  const on_LANGUAGE = active[LAW_INDEXES.LANGUAGE];
+  const on_CULTURE = active[LAW_INDEXES.CULTURE];
+  const on_TIDE = active[LAW_INDEXES.TIDE];
+  const on_HORIZON = active[LAW_INDEXES.HORIZON];
+  const on_RADIATION_PRESSURE = active[LAW_INDEXES.RADIATION_PRESSURE];
+  const on_CONTACT = active[LAW_INDEXES.CONTACT];
+  const on_MOMENTUM = active[LAW_INDEXES.MOMENTUM];
+  const on_TORQUE = active[LAW_INDEXES.TORQUE];
+  const on_CONSTRAINT = active[LAW_INDEXES.CONSTRAINT];
+  const on_FRAGMENTATION = active[LAW_INDEXES.FRAGMENTATION];
+  const on_TOPOLOGY = active[LAW_INDEXES.TOPOLOGY];
+  const on_ADHESION = active[LAW_INDEXES.ADHESION];
+  const on_SYMBIOSIS = active[LAW_INDEXES.SYMBIOSIS];
+  const on_PARASITE = active[LAW_INDEXES.PARASITE];
+  const on_ELECTROLYSIS = active[LAW_INDEXES.ELECTROLYSIS];
+  const on_PRECIPITATION = active[LAW_INDEXES.PRECIPITATION];
+  const on_NEUTRALIZATION = active[LAW_INDEXES.NEUTRALIZATION];
+  const on_AUTOCATALYSIS = active[LAW_INDEXES.AUTOCATALYSIS];
+  const on_COMPRESSION = active[LAW_INDEXES.COMPRESSION];
+  const on_EQUILIBRIUM = active[LAW_INDEXES.EQUILIBRIUM];
+  const on_POLARIZATION = active[LAW_INDEXES.POLARIZATION];
+  const on_NAVIGATION = active[LAW_INDEXES.NAVIGATION];
+  const on_PERCEPTION = active[LAW_INDEXES.PERCEPTION];
+  const on_SYNCHRONICITY = active[LAW_INDEXES.SYNCHRONICITY];
+  const on_COHERENCE = active[LAW_INDEXES.COHERENCE];
+  const on_BOSONIC = active[LAW_INDEXES.BOSONIC];
+  const on_FERMIONIC = active[LAW_INDEXES.FERMIONIC];
+  const on_OBSERVER = active[LAW_INDEXES.OBSERVER];
+  const on_ANTIMATTER = active[LAW_INDEXES.ANTIMATTER];
+  const on_SINGULARITY = active[LAW_INDEXES.SINGULARITY];
+  const on_ENTANGLEMENT = active[LAW_INDEXES.ENTANGLEMENT];
+
+  const hasEMPair = on_CHARGE_LAW || on_CAPACITANCE || on_MAGNETISM || on_RESONANCE ||
+    on_FLUX || on_INDUCTANCE || on_CURRENT || on_IONIZATION || on_DISCHARGE;
+  const hasInfoPair = on_SYMBOL || on_METRIC || on_PREDICT || on_PATTERN || on_STIGMERGY ||
+    on_LEARN || on_MEMORY || on_CODE || on_PROTOCOL || on_SIGNAL_BOOST ||
+    on_SUPERCONDUCTIVITY || on_LANGUAGE || on_CULTURE;
+  const hasMechPair = on_TIDE || on_HORIZON || on_RADIATION_PRESSURE || on_CONTACT ||
+    on_MOMENTUM || on_TORQUE || on_CONSTRAINT || on_FRAGMENTATION || on_TOPOLOGY || on_ADHESION;
+  const hasExtraPair = on_SYMBIOSIS || on_PARASITE || on_ELECTROLYSIS || on_PRECIPITATION ||
+    on_NEUTRALIZATION || on_STOICHIOMETRY || on_AUTOCATALYSIS || on_COMPRESSION ||
+    on_EQUILIBRIUM || on_POLARIZATION || on_NAVIGATION || on_PERCEPTION ||
+    on_SYNCHRONICITY || on_COHERENCE || on_BOSONIC || on_FERMIONIC ||
+    on_OBSERVER || on_ANTIMATTER;
+
+  const on_PLANETARY = active[LAW_INDEXES.PLANETARY];
+  const on_VOID = active[LAW_INDEXES.VOID];
+  const on_BUOYANCY = active[LAW_INDEXES.BUOYANCY];
+  const on_DIMENSIONALITY = active[LAW_INDEXES.DIMENSIONALITY];
+  const on_CHAOS = active[LAW_INDEXES.CHAOS];
+  const on_FATE = active[LAW_INDEXES.FATE];
+  const on_ELECTRIC_FIELD = active[LAW_INDEXES.ELECTRIC_FIELD];
+  const on_RESISTANCE = active[LAW_INDEXES.RESISTANCE];
+  const on_PLASMA = active[LAW_INDEXES.PLASMA];
+  const on_FEEDBACK = active[LAW_INDEXES.FEEDBACK];
+  const on_FRICTION = active[LAW_INDEXES.FRICTION];
+  const on_FIELD = active[LAW_INDEXES.FIELD];
+  const on_HIBERNATION = active[LAW_INDEXES.HIBERNATION];
+  const on_IMMUNITY = active[LAW_INDEXES.IMMUNITY];
+  const on_PHOTOLYSIS = active[LAW_INDEXES.PHOTOLYSIS];
+  const on_ADIABATIC = active[LAW_INDEXES.ADIABATIC];
+  const on_LATENT_HEAT = active[LAW_INDEXES.LATENT_HEAT];
+  const on_RUNAWAY = active[LAW_INDEXES.RUNAWAY];
+  const on_CONSCIOUSNESS = active[LAW_INDEXES.CONSCIOUSNESS];
+  const on_ANTENNA = active[LAW_INDEXES.ANTENNA];
+  const on_SHIELDING = active[LAW_INDEXES.SHIELDING];
+  const on_ENCRYPTION = active[LAW_INDEXES.ENCRYPTION];
+  const on_SUPERPOSITION = active[LAW_INDEXES.SUPERPOSITION];
+  const on_TUNNELING = active[LAW_INDEXES.TUNNELING];
+  const on_DECOHERENCE = active[LAW_INDEXES.DECOHERENCE];
+  const on_UNCERTAINTY = active[LAW_INDEXES.UNCERTAINTY];
+  const on_TELEPORT = active[LAW_INDEXES.TELEPORT];
+  const on_PLANCK = active[LAW_INDEXES.PLANCK];
+  const on_SPIN = active[LAW_INDEXES.SPIN];
+  const on_SPECTRAL = active[LAW_INDEXES.SPECTRAL];
+  const on_WAVEFUNCTION = active[LAW_INDEXES.WAVEFUNCTION];
+  const on_HYPERPLANE = active[LAW_INDEXES.HYPERPLANE];
+  const on_HISTORY = active[LAW_INDEXES.HISTORY];
+  const on_DRAG = active[LAW_INDEXES.DRAG];
+  const on_ENTR = active[LAW_INDEXES.ENTR];
+  const on_MASS_INERTIA = active[LAW_INDEXES.MASS_INERTIA];
+  const on_INERTIA = active[LAW_INDEXES.INERTIA];
+  const on_WILL = active[LAW_INDEXES.WILL];
+  const on_LIFE = active[LAW_INDEXES.LIFE];
+  const on_GLOW = active[LAW_INDEXES.GLOW];
+  const on_GENOTYPE = active[LAW_INDEXES.GENOTYPE];
+  const on_RADIATION = active[LAW_INDEXES.RADIATION];
+  const on_PHENOTYPE = active[LAW_INDEXES.PHENOTYPE];
+  const on_OXIDATION = active[LAW_INDEXES.OXIDATION];
+  const on_ISOMERIZATION = active[LAW_INDEXES.ISOMERIZATION];
+  const on_PHASE_RADIATION = active[LAW_INDEXES.PHASE_RADIATION];
+  const on_SUBLIMATION = active[LAW_INDEXES.SUBLIMATION];
+  const on_CONVECTION = active[LAW_INDEXES.CONVECTION];
+  const on_REPRO = active[LAW_INDEXES.REPRO];
+  const on_EXPANSION = active[LAW_INDEXES.EXPANSION];
+  const on_MELT = active[LAW_INDEXES.MELT];
+  const on_BOIL = active[LAW_INDEXES.BOIL];
+  const on_CONDENSE = active[LAW_INDEXES.CONDENSE];
+  const on_DEPOSIT = active[LAW_INDEXES.DEPOSIT];
+  const on_EXOTHERMIC = active[LAW_INDEXES.EXOTHERMIC];
+  const on_ASTRAL = active[LAW_INDEXES.ASTRAL];
+  const ghostPass = on_TUNNELING || on_TELEPORT || on_ASTRAL;
+
+  const gravSynergy = syn[LAW_INDEXES.GRAV];
+  const gravEff = effG * gravSynergy;
+  const affSynergy = syn[LAW_INDEXES.AFFINITY];
+  const catSynergy = syn[LAW_INDEXES.CATALYSIS_LAW];
+  const polySynergy = syn[LAW_INDEXES.POLYMER];
+  const bondSynergy = syn[LAW_INDEXES.BOND];
+  const redSynergy = syn[LAW_INDEXES.REDUCTION];
+  const alloySynergy = syn[LAW_INDEXES.ALLOY];
+  const heatSynergy = syn[LAW_INDEXES.HEAT];
+  const orderSynergy = syn[LAW_INDEXES.ORDER];
+  const soulSynergy = syn[LAW_INDEXES.SOUL_LAW];
+  const mindSynergy = syn[LAW_INDEXES.MIND];
+  const energySynergy = syn[LAW_INDEXES.ENERGY];
+  const solvSynergy = syn[LAW_INDEXES.SOLVATION];
+  const acidSynergy = syn[LAW_INDEXES.ACIDITY];
+  const chirSynergy = syn[LAW_INDEXES.CHIRALITY];
+  const crysSynergy = syn[LAW_INDEXES.CRYSTALLIZATION];
+  const trackSynergy = syn[LAW_INDEXES.TRACK];
+  const telepathySynergy = syn[LAW_INDEXES.TELEPATHY];
+  const clairvoyanceSynergy = syn[LAW_INDEXES.CLAIRVOYANCE];
+  const precogSynergy = syn[LAW_INDEXES.PRECOGNITION];
+  const chargeK = 0.8 * syn[LAW_INDEXES.CHARGE_LAW];
+  const magK = 0.4 * syn[LAW_INDEXES.MAGNETISM];
+  const indK = 0.05 * syn[LAW_INDEXES.INDUCTANCE];
+  const curK = 0.05 * syn[LAW_INDEXES.CURRENT];
+  const ionK = 0.6 * syn[LAW_INDEXES.IONIZATION];
+  const symK = 0.3 * syn[LAW_INDEXES.SYMBOL];
+  const predK = 0.3 * syn[LAW_INDEXES.PREDICT];
+  const stigK = 0.3 * syn[LAW_INDEXES.STIGMERGY];
+  const learnK = 0.05 * syn[LAW_INDEXES.LEARN];
+  const codeK = 0.05 * syn[LAW_INDEXES.CODE];
+  const protoK = 0.1 * syn[LAW_INDEXES.PROTOCOL];
+  const sbK = 0.08 * syn[LAW_INDEXES.SIGNAL_BOOST];
+  const scK = 0.05 * syn[LAW_INDEXES.SUPERCONDUCTIVITY];
+  const langK = 0.25 * syn[LAW_INDEXES.LANGUAGE];
+  const cultK = 0.5 * syn[LAW_INDEXES.CULTURE];
+  const horK = 0.08 * syn[LAW_INDEXES.HORIZON];
+  const radPressK = 0.12 * syn[LAW_INDEXES.RADIATION_PRESSURE];
+  const singSynergy = syn[LAW_INDEXES.SINGULARITY];
+
+  const wpViscosity = Number.isFinite(WP.VISCOSITY) ? WP.VISCOSITY : 1;
+  const wpEntropy = Number.isFinite(WP.ENTROPY) ? WP.ENTROPY : 1;
+  const wpDampingBase = 1 - (Number.isFinite(WP.DAMPING) ? WP.DAMPING : 0) / 100;
+  const globalWorldDamp = Math.pow(wpDampingBase, dt);
+  const wpWind = WP.WIND || 0;
+  const wpToroidal = !Number.isFinite(WP.TOROIDAL) || WP.TOROIDAL !== 0;
+  const wpWallReflect = Number.isFinite(WP.WALL_REFLECT) ? WP.WALL_REFLECT : 1;
+  const starMassCfg = runtimeConfig.starMass;
+  const forceScaleCfg = runtimeConfig.forceScale;
+  const forceCapCfg = Math.min(MAX_FORCE, Math.max(0.1, runtimeConfig.maxForce));
+  const dragMultCfg = runtimeConfig.dragMultiplier;
+  const lifeDeathRate = syn[LAW_INDEXES.LIFE] * runtimeConfig.deathRate;
+  const reproBirthRate = syn[LAW_INDEXES.REPRO] * runtimeConfig.birthRate;
+  const tickNow = (on_GENOTYPE || on_RADIATION) ? (_benchMode ? _tickStart : performance.now()) : 0;
+
   for (let i = 0; i < particleCount; i++) {
     const iBase = i * stride;
 
@@ -531,9 +749,9 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     if (mass <= 0) mass = 0.001;
     // Defensive: reset any corrupted position before grid lookups
     if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) {
-      px = worldSize * 0.5 + (prng() - 0.5) * 10;
-      py = worldSize * 0.5 + (prng() - 0.5) * 10;
-      pz = worldSize * 0.5 + (prng() - 0.5) * 10;
+      px = halfWorld + (prng() - 0.5) * 10;
+      py = halfWorld + (prng() - 0.5) * 10;
+      pz = halfWorld + (prng() - 0.5) * 10;
       vx = 0; vy = 0; vz = 0;
     }
 
@@ -550,7 +768,7 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     // v8.17 — Barnes–Hut gravity ('bh' engine): one O(log N) tree query per
     // particle replaces the pairwise GRAV term in the loop below.
     if (_bhActive) {
-      octreeGravity(_bhTree, px, py, pz, effG * syn[LAW_INDEXES.GRAV], _bhTheta, _gravOut, i);
+      octreeGravity(_bhTree, px, py, pz, gravEff, _bhTheta, _gravOut, i);
       ax += _gravOut.ax;
       ay += _gravOut.ay;
       az += _gravOut.az;
@@ -576,9 +794,7 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
 
     // v8.16: save neighbor list + count so the bond/polymer writeback block
     // can skip the redundant second getNeighbors call.
-    const savedNCount = nCount;
     const savedLimit = limit;
-    const hasBondOrPolymer = active[LAW_INDEXES.BOND] || active[LAW_INDEXES.POLYMER];
 
     for (let n = 0; n < limit; n++) {
       const j = nb[n];
@@ -613,16 +829,15 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       // ── Gravity ──
       // 'bh' engine: gravity was already applied above from the octree
       // far-field query; skip the per-pair exact term to avoid double counting.
-      if (active[LAW_INDEXES.GRAV] && !_bhActive && !_fmmActive && !_useGPU) {
-        const gravSynergy = syn[LAW_INDEXES.GRAV];
-        const gravForce = applyGravity(iBase, jBase, dx, dy, dz, dist, effG * gravSynergy, _gravOut);
+      if (on_GRAV && !_bhActive && !_fmmActive && !_useGPU) {
+        const gravForce = applyGravity(iBase, jBase, dx, dy, dz, dist, gravEff, _gravOut);
         if (gravForce) {
           // Gravitational collapse: stars pull nearby matter much harder
           const mI = view[iBase + S.MASS];
           const mJ = view[jBase + S.MASS];
-          const bigM = Math.max(mI, mJ);
-          if (bigM > runtimeConfig.starMass) {
-            const collapseMult = 1.0 + (bigM - runtimeConfig.starMass) * 0.08;
+          const bigM = mI > mJ ? mI : mJ;
+          if (bigM > starMassCfg) {
+            const collapseMult = 1.0 + (bigM - starMassCfg) * 0.08;
             ax += gravForce.ax * collapseMult;
             ay += gravForce.ay * collapseMult;
             az += gravForce.az * collapseMult;
@@ -635,20 +850,18 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Collision + Accretion (contact laws) ──
-      if (near && (active[LAW_INDEXES.COLL] || active[LAW_INDEXES.ACCR]) && !_useGPU) {
+      if (near && (on_COLL || on_ACCR) && !_useGPU) {
         const m1 = view[iBase + S.MASS];
         const m2 = view[jBase + S.MASS];
         if (m1 <= 0 || m2 <= 0) continue;
         const r1 = view[iBase + S.RADIUS];
         const r2 = view[jBase + S.RADIUS];
         const overlap = (r1 + r2) - dist;
-        const collOn = active[LAW_INDEXES.COLL];
-        const accrOn = active[LAW_INDEXES.ACCR];
 
         // ACCR proximity-dwell bookkeeping: reset the timer whenever the
         // tracked partner leaves overlap range so "very close proximity"
         // means continuous contact, not a sum of separate grazes.
-        if (accrOn) {
+        if (on_ACCR) {
           const dwellPartner = view[iBase + S.PARTNER_ID] || -1;
           if (dwellPartner === j && !(overlap > 0 && dist > 0.01)) {
             view[iBase + S.MITOSIS_TIMER] = 0;
@@ -677,7 +890,8 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
           // to fuse anyway.
           let fusing = false;
           let adjoined = false;
-          if (accrOn) {
+          let dwellFused = false;
+          if (on_ACCR) {
             const fusionMom = dnaI[DNA_INDEXES.FUSION_MOMENTUM] ?? 1.0;
             const fusionTime = dnaI[DNA_INDEXES.FUSION_TIME] ?? 2;
             const relMomentum = relSpeed * Math.min(m1, m2);
@@ -690,19 +904,16 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
                 dwell = localTimeStep;
                 view[iBase + S.PARTNER_ID] = j;
               }
-              if (dwell >= fusionTime) fusing = true;
+              if (dwell >= fusionTime) {
+                fusing = true;
+                dwellFused = true;
+              }
             } else {
               dwell = 0;
               view[iBase + S.PARTNER_ID] = -1;
             }
             view[iBase + S.MITOSIS_TIMER] = dwell;
 
-            // ── ACCR composite adjoining (v9.1.0) ──
-            // Half the fusion dwell CEMENTS the pair into an adjoined
-            // structure: both grains keep their identity and are linked via
-            // the shared bond slots, so rubble piles / dust aggregates grow
-            // alongside fully merged bodies. High-momentum impacts still
-            // merge; low-energy dwellers build structures instead.
             if (!fusing && dwell >= fusionTime * 0.5) {
               adjoinParticles(view, iBase, jBase, stride);
             }
@@ -710,18 +921,14 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
           }
 
           // ── COLL: softbody push + elastic bounce ──
-          // Massive bodies squish instead of rigidly bouncing; fusing pairs
-          // coalesce instead of bouncing apart.
-          if (collOn && !fusing && !adjoined) {
-            const isStarI = m1 > runtimeConfig.starMass;
-            const isStarJ = m2 > runtimeConfig.starMass;
+          if (on_COLL && !fusing && !adjoined) {
+            const isStarI = m1 > starMassCfg;
+            const isStarJ = m2 > starMassCfg;
             const push = overlap * (isStarI || isStarJ ? 0.2 : 0.5);
             px -= nx * push;
             py -= ny * push;
             pz -= nz * push;
 
-            // Bounce if approaching (relVelN > 0 along the i→j normal means
-            // the pair is closing; a negative impulse along n separates them)
             if (relVelN > 0) {
               const elasticity = dnaI[DNA_INDEXES.ELASTICITY] || 0.5;
               const impulse = -(1 + elasticity) * relVelN / (m1 + m2);
@@ -730,15 +937,12 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
               ay += bounceForce * ny;
               az += bounceForce * nz;
               // A collision is a measurement — collapse the wave (v4.6.29).
-              if (active[LAW_INDEXES.WAVE_PARTICLE]) {
+              if (on_WAVE_PARTICLE) {
                 view[iBase + S.WAVE_MEASURED] = 1;
                 view[jBase + S.WAVE_MEASURED] = 1;
               }
             }
-          } else if (accrOn && !collOn && relVelN > 0 && !adjoined) {
-            // Sub-threshold ACCR-only contact: the pair "bounces" — a gentle
-            // elastic separation so matter does not silently pass through
-            // while the dwell timer decides whether they fuse or adjoin.
+          } else if (on_ACCR && !on_COLL && relVelN > 0 && !adjoined) {
             const elasticity = dnaI[DNA_INDEXES.ELASTICITY] || 0.5;
             const impulse = -(1 + elasticity) * relVelN / (m1 + m2);
             const bounceForce = impulse * m2;
@@ -747,10 +951,6 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
             az += bounceForce * nz;
           }
 
-          // ── Adjoined composite response (v9.1.0) ──
-          // No restitution: a perfectly inelastic normal impulse plus a
-          // cohesion spring toward touching rest length settle the seam, so
-          // structures hold together without jitter.
           if (adjoined) {
             const dampImpulse = -relVelN / (m1 + m2);
             ax += dampImpulse * m2 * nx;
@@ -762,21 +962,12 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
             az += nz * spring;
           }
 
-          // ── ACCR: true accretion — the pair becomes ONE body (v8.0.0) ──
-          // When the fusion gate passes (momentum or dwell), the two particles
-          // collapse into a single body: combined mass (× FUSION efficiency),
-          // centre-of-mass position, momentum-conserving velocity, and
-          // mass-weighted colour. Bonded pairs (BOND / POLYMER molecules) are
-          // excluded — a bond is not accretion; the orbs stay separate and
-          // attached. STOICHIOMETRY makes the merger exact (efficiency 1.0).
-          if (accrOn && fusing) {
-            // FUSION DNA (9): mass-merging efficiency multiplier (0..1 → 0.5..1.5).
+          if (on_ACCR && fusing) {
             const fusionMult = 0.5 + (dnaI[DNA_INDEXES.FUSION] || 0.5);
-            const eff = active[LAW_INDEXES.STOICHIOMETRY] ? 1.0 : fusionMult;
-            if (!isBondedPair(view, iBase, jBase, stride)) {
+            const eff = on_STOICHIOMETRY ? 1.0 : fusionMult;
+            const allowAccrDwellMerge = dwellFused && !hasBondOrPolymer;
+            if (!isBondedPair(view, iBase, jBase, stride) || allowAccrDwellMerge) {
               mergeParticles(view, iBase, jBase, stride, { fusionMult: eff, worldSize });
-              // Fold the merged body back into the integration locals so the
-              // writeback and radius update reflect the new single particle.
               px = view[iBase + S.POS_X];
               py = view[iBase + S.POS_Y];
               pz = view[iBase + S.POS_Z];
@@ -787,9 +978,11 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
             }
           }
         }
-      }      // ── Affinity (mid-range, falls off with distance) ──
-      if (mid && active[LAW_INDEXES.AFFINITY]) {
-        const affinityForce = applyAffinity(lawState, view, iBase, jBase, dx, dy, dz, distSq, syn[LAW_INDEXES.AFFINITY], _affOut);
+      }
+
+      // ── Affinity (mid-range, falls off with distance) ──
+      if (mid && on_AFFINITY) {
+        const affinityForce = applyAffinity(lawState, view, iBase, jBase, dx, dy, dz, distSq, affSynergy, _affOut);
         if (affinityForce) {
           ax += affinityForce.ax;
           ay += affinityForce.ay;
@@ -798,14 +991,8 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Chemistry modifier (near) ──
-
-      if (near && (
-        active[LAW_INDEXES.CATALYSIS_LAW] ||
-        active[LAW_INDEXES.SOLVATION] ||
-        active[LAW_INDEXES.ACIDITY] ||
-        active[LAW_INDEXES.CRYSTALLIZATION]
-      )) {
-        const chemMult = applyChemistry(lawState, view, iBase, jBase, distSq, syn[LAW_INDEXES.CATALYSIS_LAW]);
+      if (near && hasChemMod) {
+        const chemMult = applyChemistry(lawState, view, iBase, jBase, distSq, catSynergy);
         if (chemMult !== 1.0) {
           ax *= chemMult;
           ay *= chemMult;
@@ -814,48 +1001,38 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Polymer (contact) ──
-
-      if (near && active[LAW_INDEXES.POLYMER]) {
-        const polySynergy = syn[LAW_INDEXES.POLYMER];
+      if (near && on_POLYMER) {
         applyPolymer(lawState, view, iBase, jBase, dx, dy, dz, dist, polySynergy, stride);
       }
 
-
-
       // ── Bond (contact) ──
-
-      if (near && active[LAW_INDEXES.BOND]) {
-        const bondSynergy = syn[LAW_INDEXES.BOND];
-        const bondForce = applyBond(lawState, view, iBase, jBase, stride, dx, dy, dz, dist, bondSynergy, nCount);
+      if (near && on_BOND) {
+        const bondForce = applyBond(lawState, view, iBase, jBase, stride, dx, dy, dz, dist, bondSynergy, nCount, _lawOut);
         if (bondForce) {
           ax += bondForce.ax;
           ay += bondForce.ay;
           az += bondForce.az;
         }
-      }      // ── Reduction (mid-range charge neutralisation) ──
-      if (mid && active[LAW_INDEXES.REDUCTION]) {
-        const redSynergy = syn[LAW_INDEXES.REDUCTION];
+      }
+
+      // ── Reduction (mid-range charge neutralisation) ──
+      if (mid && on_REDUCTION) {
         applyReduction(iBase, jBase, stride, redSynergy);
       }
 
       // ── Alloy (contact) ──
-
-      if (near && active[LAW_INDEXES.ALLOY]) {
-        const alloySynergy = syn[LAW_INDEXES.ALLOY];
+      if (near && on_ALLOY) {
         applyAlloy(lawState, view, iBase, jBase, stride, dist, alloySynergy);
       }
 
       // ── Heat Transfer (near) ──
-
-      if (near && (active[LAW_INDEXES.HEAT] || active[LAW_INDEXES.COLD])) {
-        const heatSynergy = syn[LAW_INDEXES.HEAT];
+      if (near && (on_HEAT || on_COLD)) {
         applyHeatTransfer(lawState, view, iBase, jBase, dist, localTimeStep, heatSynergy);
       }
 
       // ── Order (mid) ──
-
-      if (mid && active[LAW_INDEXES.ORDER]) {
-        const orderForce = applyOrder(lawState, view, iBase, jBase, distSq, syn[LAW_INDEXES.ORDER]);
+      if (mid && on_ORDER) {
+        const orderForce = applyOrder(lawState, view, iBase, jBase, distSq, orderSynergy, _lawOut);
         if (orderForce) {
           ax += orderForce.ax;
           ay += orderForce.ay;
@@ -864,40 +1041,32 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Soul (mid) ──
-
-      if (mid && active[LAW_INDEXES.SOUL_LAW]) {
-        const soulSynergy = syn[LAW_INDEXES.SOUL_LAW];
+      if (mid && on_SOUL_LAW) {
         applySoul(lawState, view, iBase, jBase, distSq, soulSynergy);
       }
 
       // ── Mind (mid) ──
-
-      if (mid && active[LAW_INDEXES.MIND]) {
-        const mindSynergy = syn[LAW_INDEXES.MIND];
-        const mindEffect = applyMind(lawState, view, iBase, jBase, distSq, mindSynergy);
+      if (mid && on_MIND) {
+        const mindEffect = applyMind(lawState, view, iBase, jBase, distSq, mindSynergy, _mindOut);
         if (mindEffect && mindEffect.signalBoost) {
           view[iBase + S.SIGNAL] += mindEffect.signalBoost;
         }
       }
 
       // ── Energy Transfer (mid) ──
-      if (mid && active[LAW_INDEXES.ENERGY]) {
-        const energySynergy = syn[LAW_INDEXES.ENERGY];
+      if (mid && on_ENERGY) {
         applyEnergyTransfer(lawState, view, iBase, jBase, distSq, energySynergy);
       }
 
       // ── Solvation (near) ──
-      if (near && active[LAW_INDEXES.SOLVATION]) {
-        const solvSynergy = syn[LAW_INDEXES.SOLVATION];
+      if (near && on_SOLVATION) {
         const solvMult = applySolvationEffect(lawState, view, iBase, jBase, distSq, solvSynergy);
         if (solvMult !== 1.0) {
           ax *= solvMult;
           ay *= solvMult;
           az *= solvMult;
         }
-        // Real-world solvation: solvent charge forces — opposite charges
-        // attract, like charges repel (ions disperse through the medium).
-        const solvForce = applySolvation(iBase, jBase, stride, dx, dy, dz, dist, solvSynergy);
+        const solvForce = applySolvation(iBase, jBase, stride, dx, dy, dz, dist, solvSynergy, _lawOut);
         if (solvForce) {
           ax += solvForce.ax;
           ay += solvForce.ay;
@@ -906,15 +1075,13 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Acidity (near) ──
-      if (near && active[LAW_INDEXES.ACIDITY]) {
-        const acidSynergy = syn[LAW_INDEXES.ACIDITY];
+      if (near && on_ACIDITY) {
         applyAcidityEffect(lawState, view, iBase, jBase, localTimeStep, acidSynergy);
       }
 
       // ── Chirality (near) ──
-      if (near && active[LAW_INDEXES.CHIRALITY]) {
-        const chirSynergy = syn[LAW_INDEXES.CHIRALITY];
-        const chirForce = applyChirality(lawState, view, iBase, jBase, dx, dy, dz, dist, chirSynergy);
+      if (near && on_CHIRALITY) {
+        const chirForce = applyChirality(lawState, view, iBase, jBase, dx, dy, dz, dist, chirSynergy, _lawOut);
         if (chirForce) {
           ax += chirForce.ax;
           ay += chirForce.ay;
@@ -923,9 +1090,8 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Crystallization (near) ──
-      if (near && active[LAW_INDEXES.CRYSTALLIZATION]) {
-        const crysSynergy = syn[LAW_INDEXES.CRYSTALLIZATION];
-        const crysForce = applyCrystallization(lawState, view, iBase, jBase, dx, dy, dz, dist, crysSynergy);
+      if (near && on_CRYSTALLIZATION) {
+        const crysForce = applyCrystallization(lawState, view, iBase, jBase, dx, dy, dz, dist, crysSynergy, _lawOut);
         if (crysForce) {
           ax += crysForce.ax;
           ay += crysForce.ay;
@@ -934,9 +1100,9 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Signal exchange (mid) ──
-      if (mid && active[LAW_INDEXES.COMMS] && ((view[iBase + S.SIGNAL] || 0) > 0.01 || (view[jBase + S.SIGNAL] || 0) > 0.01)) {
+      if (mid && on_COMMS && ((view[iBase + S.SIGNAL] || 0) > 0.01 || (view[jBase + S.SIGNAL] || 0) > 0.01)) {
         readDNAFromCache(view, jBase, _dnaJ);
-        const sigForce = applySignalExchange(lawState, view, iBase, jBase, dx, dy, dz, dist, dnaI, _dnaJ, localTimeStep);
+        const sigForce = applySignalExchange(lawState, view, iBase, jBase, dx, dy, dz, dist, dnaI, _dnaJ, localTimeStep, _lawOut);
         if (sigForce) {
           ax += sigForce.ax;
           ay += sigForce.ay;
@@ -945,9 +1111,8 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Track (mid) ──
-      if (mid && active[LAW_INDEXES.TRACK]) {
-        const trackSynergy = syn[LAW_INDEXES.TRACK];
-        const trackForce = applyTrackingBehavior(lawState, view, iBase, jBase, dx, dy, dz, dist, trackSynergy);
+      if (mid && on_TRACK) {
+        const trackForce = applyTrackingBehavior(lawState, view, iBase, jBase, dx, dy, dz, dist, trackSynergy, _lawOut);
         if (trackForce) {
           ax += trackForce.ax;
           ay += trackForce.ay;
@@ -956,8 +1121,8 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Predation (mid-range pursuit) ──
-      if (mid && active[LAW_INDEXES.PREDATION]) {
-        const predForce = applyPredation(iBase, jBase, stride, dx, dy, dz, dist, prng);
+      if (mid && on_PREDATION) {
+        const predForce = applyPredation(iBase, jBase, stride, dx, dy, dz, dist, prng, _lawOut);
         if (predForce) {
           ax += predForce.ax;
           ay += predForce.ay;
@@ -966,15 +1131,13 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // Telepathy (mid)
-      if (mid && active[LAW_INDEXES.TELEPATHY]) {
-        const telepathySynergy = syn[LAW_INDEXES.TELEPATHY];
+      if (mid && on_TELEPATHY) {
         applyTelepathy(lawState, view, iBase, jBase, distSq, telepathySynergy, localTimeStep);
       }
 
       // Clairvoyance (near)
-      if (near && active[LAW_INDEXES.CLAIRVOYANCE]) {
-        const clairvoyanceSynergy = syn[LAW_INDEXES.CLAIRVOYANCE];
-        const clairForce = applyClairvoyance(lawState, view, iBase, jBase, dx, dy, dz, dist, clairvoyanceSynergy, localTimeStep);
+      if (near && on_CLAIRVOYANCE) {
+        const clairForce = applyClairvoyance(lawState, view, iBase, jBase, dx, dy, dz, dist, clairvoyanceSynergy, localTimeStep, _lawOut);
         if (clairForce) {
           ax += clairForce.ax;
           ay += clairForce.ay;
@@ -983,9 +1146,8 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // Precognition (mid)
-      if (mid && active[LAW_INDEXES.PRECOGNITION]) {
-        const precogSynergy = syn[LAW_INDEXES.PRECOGNITION];
-        const precogForce = applyPrecognition(lawState, view, iBase, jBase, dx, dy, dz, dist, precogSynergy, localTimeStep);
+      if (mid && on_PRECOGNITION) {
+        const precogForce = applyPrecognition(lawState, view, iBase, jBase, dx, dy, dz, dist, precogSynergy, localTimeStep, _lawOut);
         if (precogForce) {
           ax += precogForce.ax;
           ay += precogForce.ay;
@@ -994,242 +1156,221 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       }
 
       // ── Electromagnetism (pairwise) ──
-      if (active[LAW_INDEXES.CHARGE_LAW]) {
-        const chargeForce = applyChargeForce(iBase, jBase, dx, dy, dz, dist, 0.8 * syn[LAW_INDEXES.CHARGE_LAW]);
-        if (chargeForce) {
-          ax += chargeForce.ax;
-          ay += chargeForce.ay;
-          az += chargeForce.az;
+      if (hasEMPair) {
+        if (on_CHARGE_LAW) {
+          const chargeForce = applyChargeForce(iBase, jBase, dx, dy, dz, dist, chargeK, _lawOut);
+          if (chargeForce) {
+            ax += chargeForce.ax;
+            ay += chargeForce.ay;
+            az += chargeForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.CAPACITANCE]) {
-        const capForce = applyStoredChargeForce(iBase, jBase, dx, dy, dz, dist, 0.4);
-        if (capForce) {
-          ax += capForce.ax;
-          ay += capForce.ay;
-          az += capForce.az;
+        if (on_CAPACITANCE) {
+          const capForce = applyStoredChargeForce(iBase, jBase, dx, dy, dz, dist, 0.4, _lawOut);
+          if (capForce) {
+            ax += capForce.ax;
+            ay += capForce.ay;
+            az += capForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.MAGNETISM]) {
-        const magForce = applyMagneticForce(iBase, jBase, dx, dy, dz, dist, 0.4 * syn[LAW_INDEXES.MAGNETISM]);
-        if (magForce) {
-          ax += magForce.ax;
-          ay += magForce.ay;
-          az += magForce.az;
+        if (on_MAGNETISM) {
+          const magForce = applyMagneticForce(iBase, jBase, dx, dy, dz, dist, magK, _lawOut);
+          if (magForce) {
+            ax += magForce.ax;
+            ay += magForce.ay;
+            az += magForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.RESONANCE]) {
-        const resForce = applyResonanceForce(iBase, jBase, dx, dy, dz, dist, 0.2);
-        if (resForce) {
-          ax += resForce.ax;
-          ay += resForce.ay;
-          az += resForce.az;
+        if (on_RESONANCE) {
+          const resForce = applyResonanceForce(iBase, jBase, dx, dy, dz, dist, 0.2, _lawOut);
+          if (resForce) {
+            ax += resForce.ax;
+            ay += resForce.ay;
+            az += resForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.FLUX]) {
-        const fluxForce = applyFluxForce(iBase, jBase, dx, dy, dz, dist, 0.4);
-        if (fluxForce) {
-          ax += fluxForce.ax;
-          ay += fluxForce.ay;
-          az += fluxForce.az;
+        if (on_FLUX) {
+          const fluxForce = applyFluxForce(iBase, jBase, dx, dy, dz, dist, 0.4, _lawOut);
+          if (fluxForce) {
+            ax += fluxForce.ax;
+            ay += fluxForce.ay;
+            az += fluxForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.INDUCTANCE]) applyInductance(iBase, jBase, dist, 0.05 * syn[LAW_INDEXES.INDUCTANCE]);
-      if (active[LAW_INDEXES.CURRENT]) applyCurrentTransfer(iBase, jBase, distSq, 0.05 * syn[LAW_INDEXES.CURRENT]);
-      if (active[LAW_INDEXES.IONIZATION]) {
-        const relSpeed = Math.sqrt(
-          (view[iBase + S.VEL_X] - view[jBase + S.VEL_X]) ** 2 +
-          (view[iBase + S.VEL_Y] - view[jBase + S.VEL_Y]) ** 2 +
-          (view[iBase + S.VEL_Z] - view[jBase + S.VEL_Z]) ** 2,
-        );
-        applyIonization(iBase, jBase, dist, relSpeed, 0.6 * syn[LAW_INDEXES.IONIZATION]);
-      }
-      if (active[LAW_INDEXES.DISCHARGE]) {
-        // Spark direction: toward the neighbor whose stored charge is most
-        // opposite to this particle's (the potential difference it will bridge).
-        const ci = view[iBase + S.CHARGE] || 0;
-        if (Math.abs(ci) >= 0.5) {
-          const cj = view[jBase + S.CHARGE] || 0;
-          const dq = cj - ci;
-          const weight = (ci > 0 ? -dq : dq) / (dist + 1.0);
-          if (weight > 0) {
-            ddx += dx * weight;
-            ddy += dy * weight;
-            ddz += dz * weight;
+        if (on_INDUCTANCE) applyInductance(iBase, jBase, dist, indK);
+        if (on_CURRENT) applyCurrentTransfer(iBase, jBase, distSq, curK);
+        if (on_IONIZATION) {
+          const dvix = view[iBase + S.VEL_X] - view[jBase + S.VEL_X];
+          const dviy = view[iBase + S.VEL_Y] - view[jBase + S.VEL_Y];
+          const dviz = view[iBase + S.VEL_Z] - view[jBase + S.VEL_Z];
+          const relSpeed = Math.sqrt(dvix * dvix + dviy * dviy + dviz * dviz);
+          applyIonization(iBase, jBase, dist, relSpeed, ionK);
+        }
+        if (on_DISCHARGE) {
+          const ci = view[iBase + S.CHARGE] || 0;
+          if (Math.abs(ci) >= 0.5) {
+            const cj = view[jBase + S.CHARGE] || 0;
+            const dq = cj - ci;
+            const weight = (ci > 0 ? -dq : dq) / (dist + 1.0);
+            if (weight > 0) {
+              ddx += dx * weight;
+              ddy += dy * weight;
+              ddz += dz * weight;
+            }
           }
         }
       }
 
       // ── Information (pairwise) ──
-      if (active[LAW_INDEXES.SYMBOL]) {
-        const symForce = applySymbolForce(iBase, jBase, dx, dy, dz, dist, 0.3 * syn[LAW_INDEXES.SYMBOL]);
-        if (symForce) {
-          ax += symForce.ax;
-          ay += symForce.ay;
-          az += symForce.az;
+      if (hasInfoPair) {
+        if (on_SYMBOL) {
+          const symForce = applySymbolForce(iBase, jBase, dx, dy, dz, dist, symK, _lawOut);
+          if (symForce) {
+            ax += symForce.ax;
+            ay += symForce.ay;
+            az += symForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.METRIC]) {
-        const metForce = applyMetricForce(iBase, jBase, dx, dy, dz, dist, 0.2);
-        if (metForce) {
-          ax += metForce.ax;
-          ay += metForce.ay;
-          az += metForce.az;
+        if (on_METRIC) {
+          const metForce = applyMetricForce(iBase, jBase, dx, dy, dz, dist, 0.2, _lawOut);
+          if (metForce) {
+            ax += metForce.ax;
+            ay += metForce.ay;
+            az += metForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.PREDICT]) {
-        const predForce = applyPredictForce(iBase, jBase, dx, dy, dz, dist, 0.3 * syn[LAW_INDEXES.PREDICT]);
-        if (predForce) {
-          ax += predForce.ax;
-          ay += predForce.ay;
-          az += predForce.az;
+        if (on_PREDICT) {
+          const predForce = applyPredictForce(iBase, jBase, dx, dy, dz, dist, predK, _lawOut);
+          if (predForce) {
+            ax += predForce.ax;
+            ay += predForce.ay;
+            az += predForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.PATTERN]) {
-        const patForce = applyPatternForce(iBase, jBase, dx, dy, dz, dist, 0.2);
-        if (patForce) {
-          ax += patForce.ax;
-          ay += patForce.ay;
-          az += patForce.az;
+        if (on_PATTERN) {
+          const patForce = applyPatternForce(iBase, jBase, dx, dy, dz, dist, 0.2, _lawOut);
+          if (patForce) {
+            ax += patForce.ax;
+            ay += patForce.ay;
+            az += patForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.STIGMERGY]) {
-        const stigForce = applyStigmergyForce(iBase, jBase, 0.3 * syn[LAW_INDEXES.STIGMERGY], _stigOut);
-        if (stigForce) {
-          ax += stigForce.ax;
-          ay += stigForce.ay;
-          az += stigForce.az;
+        if (on_STIGMERGY) {
+          const stigForce = applyStigmergyForce(iBase, jBase, stigK, _stigOut);
+          if (stigForce) {
+            ax += stigForce.ax;
+            ay += stigForce.ay;
+            az += stigForce.az;
+          }
         }
-      }
-      if (active[LAW_INDEXES.LEARN]) applyLearnAlign(iBase, jBase, 0.05 * syn[LAW_INDEXES.LEARN]);
-      if (active[LAW_INDEXES.MEMORY]) applyMemoryRefresh(iBase, jBase);
-      if (active[LAW_INDEXES.CODE]) applyCodeBlend(iBase, jBase, distSq, 0.05 * syn[LAW_INDEXES.CODE]);
-      if (active[LAW_INDEXES.PROTOCOL]) applyProtocolSync(iBase, jBase, 0.1 * syn[LAW_INDEXES.PROTOCOL]);
-      if (active[LAW_INDEXES.SIGNAL_BOOST]) applySignalBoost(iBase, jBase, 0.08 * syn[LAW_INDEXES.SIGNAL_BOOST]);
-      if (active[LAW_INDEXES.SUPERCONDUCTIVITY]) {
-        const scForce = applySuperconductivity(iBase, jBase, 0.05 * syn[LAW_INDEXES.SUPERCONDUCTIVITY]);
-        if (scForce) {
-          ax += scForce.ax;
-          ay += scForce.ay;
-          az += scForce.az;
+        if (on_LEARN) applyLearnAlign(iBase, jBase, learnK);
+        if (on_MEMORY) applyMemoryRefresh(iBase, jBase);
+        if (on_CODE) applyCodeBlend(iBase, jBase, distSq, codeK);
+        if (on_PROTOCOL) applyProtocolSync(iBase, jBase, protoK);
+        if (on_SIGNAL_BOOST) applySignalBoost(iBase, jBase, sbK);
+        if (on_SUPERCONDUCTIVITY) {
+          const scForce = applySuperconductivity(iBase, jBase, scK, _lawOut);
+          if (scForce) {
+            ax += scForce.ax;
+            ay += scForce.ay;
+            az += scForce.az;
+          }
         }
+        if (on_LANGUAGE) applyLanguage(iBase, jBase, langK);
+        if (on_CULTURE) applyCulture(iBase, jBase, cultK);
       }
-      if (active[LAW_INDEXES.LANGUAGE]) applyLanguage(iBase, jBase, 0.25 * syn[LAW_INDEXES.LANGUAGE]);
-      if (active[LAW_INDEXES.CULTURE]) applyCulture(iBase, jBase, 0.5 * syn[LAW_INDEXES.CULTURE]);
 
       // ── 8x16 expansion (pairwise) ──
-
-      // Physics
-      if (active[LAW_INDEXES.TIDE]) {
-        const tideForce = applyTide(view, iBase, jBase, dx, dy, dz, dist, 0.3);
-        if (tideForce) { ax += tideForce.ax; ay += tideForce.ay; az += tideForce.az; }
-      }
-      if (active[LAW_INDEXES.HORIZON]) {
-        const f = applyHorizon(view, iBase, jBase, dx, dy, dz, dist, 0.08 * syn[LAW_INDEXES.HORIZON]);
-        if (f) { ax += f.ax; ay += f.ay; az += f.az; }
-      }
-      if (active[LAW_INDEXES.RADIATION_PRESSURE]) {
-        const f = applyRadiationPressure(view, iBase, jBase, dx, dy, dz, dist, 0.12 * syn[LAW_INDEXES.RADIATION_PRESSURE]);
-        if (f) { ax += f.ax; ay += f.ay; az += f.az; }
-      }
-      if (active[LAW_INDEXES.FIELD]) {
-        const f = applyField(view, iBase, halfWorld, halfWorld, halfWorld, 0.02 * syn[LAW_INDEXES.FIELD]);
-        ax += f.ax; ay += f.ay; az += f.az;
-      }
-
-      // Slate Mechanics
-      if (active[LAW_INDEXES.CONTACT]) {
-        const f = applyContact(view, iBase, jBase, dx, dy, dz, dist, 1.0);
-        if (f) { ax += f.ax; ay += f.ay; az += f.az; }
-      }
-      if (active[LAW_INDEXES.MOMENTUM]) {
-        const f = applyMomentum(view, iBase, jBase, 0.04);
-        ax += f.ax; ay += f.ay; az += f.az;
-      }
-      if (active[LAW_INDEXES.TORQUE]) {
-        const f = applyTorque(view, iBase, jBase, dx, dy, dz, 0.01);
-        ax += f.ax; ay += f.ay; az += f.az;
-      }
-      if (active[LAW_INDEXES.CONSTRAINT]) {
-        const f = applyConstraint(view, iBase, jBase, dx, dy, dz, dist, 0.03);
-        ax += f.ax; ay += f.ay; az += f.az;
-      }
-      if (active[LAW_INDEXES.FRAGMENTATION]) {
-        const f = applyFragmentation(view, iBase, jBase, dx, dy, dz, dist, 0.02);
-        if (f) { ax += f.ax; ay += f.ay; az += f.az; }
-      }
-      if (active[LAW_INDEXES.TOPOLOGY]) {
-        const f = applyTopology(view, iBase, jBase, dx, dy, dz, dist, 0.01);
-        ax += f.ax; ay += f.ay; az += f.az;
-      }
-      if (active[LAW_INDEXES.ADHESION]) {
-        const f = applyAdhesion(view, iBase, jBase, dx, dy, dz, dist, 0.015);
-        if (f) { ax += f.ax; ay += f.ay; az += f.az; }
-      }
-
-      // Biology
-      if (active[LAW_INDEXES.SYMBIOSIS]) applySymbiosis(view, iBase, jBase, 0.5);
-      if (active[LAW_INDEXES.PARASITE]) applyParasite(view, iBase, jBase, 0.5);
-
-      // Chemistry
-      if (active[LAW_INDEXES.ELECTROLYSIS]) applyElectrolysis(view, iBase, jBase, 0.5);
-      if (active[LAW_INDEXES.PRECIPITATION]) applyPrecipitation(view, iBase, jBase, 0.5);
-      if (active[LAW_INDEXES.NEUTRALIZATION]) applyNeutralization(view, iBase, jBase, 0.5);
-      if (active[LAW_INDEXES.STOICHIOMETRY]) applyStoichiometry(view, iBase, jBase, 0.5);
-      if (active[LAW_INDEXES.AUTOCATALYSIS]) applyAutocatalysis(view, iBase, jBase, 0.5);
-
-      // Thermodynamics
-      if (active[LAW_INDEXES.COMPRESSION]) applyCompression(view, iBase, jBase, dist, 0.5);
-      if (active[LAW_INDEXES.EQUILIBRIUM]) applyEquilibrium(view, iBase, jBase, 0.3);
-
-      // Electromagnetism
-      if (active[LAW_INDEXES.POLARIZATION]) applyPolarization(view, iBase, jBase, 0.5);
-
-      // Information
-      if (active[LAW_INDEXES.NAVIGATION]) {
-        const navForce = applyNavigation(view, iBase, jBase, dx, dy, dz, dist, 0.5);
-        if (navForce) { ax += navForce.ax; ay += navForce.ay; az += navForce.az; }
-      }
-
-      // Metaphysics
-      if (active[LAW_INDEXES.PERCEPTION]) {
-        const perForce = applyPerception(view, iBase, jBase, dist, 0.5);
-        if (perForce) { ax += perForce.ax; ay += perForce.ay; az += perForce.az; }
-      }
-      if (active[LAW_INDEXES.SYNCHRONICITY]) {
-        const syncForce = applySynchronicity(view, iBase, jBase, 0.5);
-        if (syncForce) { ax += syncForce.ax; ay += syncForce.ay; az += syncForce.az; }
-      }
-
-      // Quantum
-      if (active[LAW_INDEXES.COHERENCE]) {
-        const cohForce = applyCoherence(view, iBase, jBase, 0.5);
-        if (cohForce) { ax += cohForce.ax; ay += cohForce.ay; az += cohForce.az; }
-      }
-      if (active[LAW_INDEXES.BOSONIC]) {
-        const bosForce = applyBosonic(view, iBase, jBase, dx, dy, dz, dist, 0.5);
-        if (bosForce) { ax += bosForce.ax; ay += bosForce.ay; az += bosForce.az; }
-      }
-      if (active[LAW_INDEXES.FERMIONIC]) {
-        const ferForce = applyFermionic(view, iBase, jBase, dx, dy, dz, dist, 0.5);
-        if (ferForce) { ax += ferForce.ax; ay += ferForce.ay; az += ferForce.az; }
-      }
-      if (active[LAW_INDEXES.OBSERVER]) {
-        // WAVE_PARTICLE: a high-MEMORY observer measures the neighbour.
-        if (active[LAW_INDEXES.WAVE_PARTICLE] && (view[iBase + S.MEMORY] || 0) > 0.5) {
-          view[jBase + S.WAVE_MEASURED] = 1;
+      if (hasMechPair) {
+        if (on_TIDE) {
+          const tideForce = applyTide(view, iBase, jBase, dx, dy, dz, dist, 0.3, _lawOut);
+          if (tideForce) { ax += tideForce.ax; ay += tideForce.ay; az += tideForce.az; }
         }
-        applyObserver(view, iBase, jBase, 0.5);
+        if (on_HORIZON) {
+          const f = applyHorizon(view, iBase, jBase, dx, dy, dz, dist, horK, _lawOut);
+          if (f) { ax += f.ax; ay += f.ay; az += f.az; }
+        }
+        if (on_RADIATION_PRESSURE) {
+          const f = applyRadiationPressure(view, iBase, jBase, dx, dy, dz, dist, radPressK, _lawOut);
+          if (f) { ax += f.ax; ay += f.ay; az += f.az; }
+        }
+        if (on_CONTACT) {
+          const f = applyContact(view, iBase, jBase, dx, dy, dz, dist, 1.0, _lawOut);
+          if (f) { ax += f.ax; ay += f.ay; az += f.az; }
+        }
+        if (on_MOMENTUM) {
+          const f = applyMomentum(view, iBase, jBase, 0.04, _lawOut);
+          ax += f.ax; ay += f.ay; az += f.az;
+        }
+        if (on_TORQUE) {
+          const f = applyTorque(view, iBase, jBase, dx, dy, dz, 0.01, _lawOut);
+          ax += f.ax; ay += f.ay; az += f.az;
+        }
+        if (on_CONSTRAINT) {
+          const f = applyConstraint(view, iBase, jBase, dx, dy, dz, dist, 0.03, _lawOut);
+          ax += f.ax; ay += f.ay; az += f.az;
+        }
+        if (on_FRAGMENTATION) {
+          const f = applyFragmentation(view, iBase, jBase, dx, dy, dz, dist, 0.02, _lawOut);
+          if (f) { ax += f.ax; ay += f.ay; az += f.az; }
+        }
+        if (on_TOPOLOGY) {
+          const f = applyTopology(view, iBase, jBase, dx, dy, dz, dist, 0.01, _lawOut);
+          ax += f.ax; ay += f.ay; az += f.az;
+        }
+        if (on_ADHESION) {
+          const f = applyAdhesion(view, iBase, jBase, dx, dy, dz, dist, 0.015, _lawOut);
+          if (f) { ax += f.ax; ay += f.ay; az += f.az; }
+        }
       }
-      if (active[LAW_INDEXES.ANTIMATTER]) applyAntimatter(view, iBase, jBase, 0.5);
+
+      if (hasExtraPair) {
+        if (on_SYMBIOSIS) applySymbiosis(view, iBase, jBase, 0.5);
+        if (on_PARASITE) applyParasite(view, iBase, jBase, 0.5);
+        if (on_ELECTROLYSIS) applyElectrolysis(view, iBase, jBase, 0.5);
+        if (on_PRECIPITATION) applyPrecipitation(view, iBase, jBase, 0.5);
+        if (on_NEUTRALIZATION) applyNeutralization(view, iBase, jBase, 0.5);
+        if (on_STOICHIOMETRY) applyStoichiometry(view, iBase, jBase, 0.5);
+        if (on_AUTOCATALYSIS) applyAutocatalysis(view, iBase, jBase, 0.5);
+        if (on_COMPRESSION) applyCompression(view, iBase, jBase, dist, 0.5);
+        if (on_EQUILIBRIUM) applyEquilibrium(view, iBase, jBase, 0.3);
+        if (on_POLARIZATION) applyPolarization(view, iBase, jBase, 0.5);
+        if (on_NAVIGATION) {
+          const navForce = applyNavigation(view, iBase, jBase, dx, dy, dz, dist, 0.5, _lawOut);
+          if (navForce) { ax += navForce.ax; ay += navForce.ay; az += navForce.az; }
+        }
+        if (on_PERCEPTION) {
+          const perForce = applyPerception(view, iBase, jBase, dist, 0.5, _lawOut);
+          if (perForce) { ax += perForce.ax; ay += perForce.ay; az += perForce.az; }
+        }
+        if (on_SYNCHRONICITY) {
+          const syncForce = applySynchronicity(view, iBase, jBase, 0.5, _lawOut);
+          if (syncForce) { ax += syncForce.ax; ay += syncForce.ay; az += syncForce.az; }
+        }
+        if (on_COHERENCE) {
+          const cohForce = applyCoherence(view, iBase, jBase, 0.5, _lawOut);
+          if (cohForce) { ax += cohForce.ax; ay += cohForce.ay; az += cohForce.az; }
+        }
+        if (on_BOSONIC) {
+          const bosForce = applyBosonic(view, iBase, jBase, dx, dy, dz, dist, 0.5, _lawOut);
+          if (bosForce) { ax += bosForce.ax; ay += bosForce.ay; az += bosForce.az; }
+        }
+        if (on_FERMIONIC) {
+          const ferForce = applyFermionic(view, iBase, jBase, dx, dy, dz, dist, 0.5, _lawOut);
+          if (ferForce) { ax += ferForce.ax; ay += ferForce.ay; az += ferForce.az; }
+        }
+        if (on_OBSERVER) {
+          if (on_WAVE_PARTICLE && (view[iBase + S.MEMORY] || 0) > 0.5) {
+            view[jBase + S.WAVE_MEASURED] = 1;
+          }
+          applyObserver(view, iBase, jBase, 0.5);
+        }
+        if (on_ANTIMATTER) applyAntimatter(view, iBase, jBase, 0.5);
+      }
 
       // ── New law types (pairwise) ──
-
-      // Singularity — extreme inward pull from a supermassive neighbour,
-      // then absorption if i crosses the hole's event horizon.
-      if (active[LAW_INDEXES.SINGULARITY]) {
-        const singSynergy = syn[LAW_INDEXES.SINGULARITY];
-        const singForce = applySingularityForce(iBase, jBase, dx, dy, dz, dist, 0.5 * singSynergy);
+      if (on_SINGULARITY) {
+        const singForce = applySingularityForce(iBase, jBase, dx, dy, dz, dist, 0.5 * singSynergy, _lawOut);
         if (singForce) {
           ax += singForce.ax;
           ay += singForce.ay;
@@ -1241,8 +1382,7 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
         }
       }
 
-      // Entanglement — touching particles forge a non-local quantum link.
-      if (active[LAW_INDEXES.ENTANGLEMENT]) {
+      if (on_ENTANGLEMENT) {
         applyEntanglePair(iBase, jBase, dist);
       }
     }
@@ -1269,89 +1409,97 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     // ── Non-pairwise laws ──
 
     // Planetary gravity
-    const planetSynergy = syn[LAW_INDEXES.PLANETARY];
-    const planetForce = applyPlanetary(lawState, view, iBase, px, py, pz, worldSize, planetSynergy);
-    if (planetForce) {
-      ax += planetForce.ax;
-      ay += planetForce.ay;
-      az += planetForce.az;
+    if (on_PLANETARY) {
+      const planetForce = applyPlanetary(lawState, view, iBase, px, py, pz, worldSize, syn[LAW_INDEXES.PLANETARY], _lawOut);
+      if (planetForce) {
+        ax += planetForce.ax;
+        ay += planetForce.ay;
+        az += planetForce.az;
+      }
     }
 
     // Void
-    const voidSynergy = syn[LAW_INDEXES.VOID];
-    const voidForce = applyVoid(lawState, view, iBase, px, py, pz, worldSize, voidSynergy);
-    if (voidForce) {
-      ax += voidForce.ax;
-      ay += voidForce.ay;
-      az += voidForce.az;
+    if (on_VOID) {
+      const voidForce = applyVoid(lawState, view, iBase, px, py, pz, worldSize, syn[LAW_INDEXES.VOID], _lawOut);
+      if (voidForce) {
+        ax += voidForce.ax;
+        ay += voidForce.ay;
+        az += voidForce.az;
+      }
     }
 
     // Buoyancy (thermal lift — replaced WRAP at bit 3)
-    const buoyForce = applyBuoyancy(lawState, view, iBase);
-    if (buoyForce) az += buoyForce.az;
+    if (on_BUOYANCY) {
+      const buoyForce = applyBuoyancy(lawState, view, iBase, _lawOut);
+      if (buoyForce) az += buoyForce.az;
+    }
 
     // Dimensionality
-    vz += applyDimensionality(lawState, view, iBase, prng, localTimeStep,
-      syn[LAW_INDEXES.DIMENSIONALITY]);
+    if (on_DIMENSIONALITY) {
+      vz += applyDimensionality(lawState, view, iBase, prng, localTimeStep, syn[LAW_INDEXES.DIMENSIONALITY]);
+    }
 
     // Chaos (deterministic Lorenz map — v4.6.29, no PRNG)
-    applyChaos(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.CHAOS]);
+    if (on_CHAOS) {
+      applyChaos(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.CHAOS]);
+    }
 
     // Soul decay — souls dissipate slowly unless replenished
-    applySoulDecay(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.SOUL_LAW]);
+    if (on_SOUL_LAW) {
+      applySoulDecay(lawState, view, iBase, localTimeStep, soulSynergy);
+    }
 
     // Fate — per-species drifting destiny point
-    const fateForce = applyFate(lawState, view, iBase, px, py, pz, worldSize,
-      syn[LAW_INDEXES.FATE]);
-    if (fateForce) {
-      ax += fateForce.ax;
-      ay += fateForce.ay;
-      az += fateForce.az;
+    if (on_FATE) {
+      const fateForce = applyFate(lawState, view, iBase, px, py, pz, worldSize, syn[LAW_INDEXES.FATE], _lawOut);
+      if (fateForce) {
+        ax += fateForce.ax;
+        ay += fateForce.ay;
+        az += fateForce.az;
+      }
     }
 
     // ── Electromagnetism (per-particle) ──
-    if (active[LAW_INDEXES.FIELD]) {
-      const fieldForce = applyFieldDrift(iBase, 0.3 * syn[LAW_INDEXES.FIELD]);
+    if (on_ELECTRIC_FIELD) {
+      const fieldForce = applyFieldDrift(iBase, 0.3 * syn[LAW_INDEXES.ELECTRIC_FIELD], _lawOut);
       if (fieldForce) {
         ax += fieldForce.ax;
         ay += fieldForce.ay;
         az += fieldForce.az;
       }
     }
-    if (active[LAW_INDEXES.RESISTANCE]) {
-      const resForce = applyResistance(iBase, vx, vy, vz, 0.03 * syn[LAW_INDEXES.RESISTANCE]);
+    if (on_RESISTANCE) {
+      const resForce = applyResistance(iBase, vx, vy, vz, 0.03 * syn[LAW_INDEXES.RESISTANCE], _lawOut);
       if (resForce) {
         ax += resForce.ax;
         ay += resForce.ay;
         az += resForce.az;
       }
     }
-    if (active[LAW_INDEXES.CAPACITANCE]) {
+    if (on_CAPACITANCE) {
       applyCapacitanceStore(iBase, 0.002);
     }
-    if (active[LAW_INDEXES.DISCHARGE]) {
-      const discForce = applyDischarge(iBase, prng, 0.8 * syn[LAW_INDEXES.DISCHARGE], ddx, ddy, ddz);
+    if (on_DISCHARGE) {
+      const discForce = applyDischarge(iBase, prng, 0.8 * syn[LAW_INDEXES.DISCHARGE], ddx, ddy, ddz, _lawOut);
       if (discForce) {
         ax += discForce.ax;
         ay += discForce.ay;
         az += discForce.az;
       }
     }
-    if (active[LAW_INDEXES.PLASMA]) {
+    if (on_PLASMA) {
       applyPlasma(iBase, 0.02 * syn[LAW_INDEXES.PLASMA]);
     }
 
     // ── Information (per-particle) ──
-    if (active[LAW_INDEXES.STIGMERGY]) {
+    if (on_STIGMERGY) {
       applyTrailWrite(iBase, px, py, pz, vx, vy, vz);
     }
-    if (active[LAW_INDEXES.MEMORY]) {
+    if (on_MEMORY) {
       applyMemoryDecay(iBase, 0.995, 0.5);
     }
-    if (active[LAW_INDEXES.FEEDBACK]) {
-      const fbForce = applyFeedback(iBase, 0.5 * syn[LAW_INDEXES.FEEDBACK]);
+    if (on_FEEDBACK) {
+      const fbForce = applyFeedback(iBase, 0.5 * syn[LAW_INDEXES.FEEDBACK], _lawOut);
       if (fbForce) {
         ax += fbForce.ax;
         ay += fbForce.ay;
@@ -1360,113 +1508,88 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     }
 
     // ── 8x16 expansion (per-particle) ──
-    const center = worldSize * 0.5;
 
     // Physics
-    if (active[LAW_INDEXES.FRICTION]) {
-      const frForce = applyFriction(view, iBase, 0.05);
+    if (on_FRICTION) {
+      const frForce = applyFriction(view, iBase, 0.05, _lawOut);
       if (frForce) { ax += frForce.ax; ay += frForce.ay; az += frForce.az; }
     }
-    if (active[LAW_INDEXES.TURBULENCE]) {
-      const tbForce = applyTurbulence(view, iBase, 0.05, prng);
-      if (tbForce) { ax += tbForce.ax; ay += tbForce.ay; az += tbForce.az; }
-    }
-    if (active[LAW_INDEXES.CENTRIPETAL]) {
-      const cpForce = applyCentripetal(view, iBase, center, center, center, 0.0005);
-      if (cpForce) { ax += cpForce.ax; ay += cpForce.ay; az += cpForce.az; }
-    }
-    if (active[LAW_INDEXES.ROTATION]) {
-      const rotForce = applyRotation(view, iBase, center, center, center, 0.002);
-      if (rotForce) { ax += rotForce.ax; ay += rotForce.ay; az += rotForce.az; }
+    if (on_FIELD) {
+      const f = applyField(view, iBase, halfWorld, halfWorld, halfWorld, 0.02 * syn[LAW_INDEXES.FIELD], _lawOut);
+      if (f) { ax += f.ax; ay += f.ay; az += f.az; }
     }
 
     // Biology
-    if (active[LAW_INDEXES.HIBERNATION]) {
-      const hibForce = applyHibernation(view, iBase, 0.5);
+    if (on_HIBERNATION) {
+      const hibForce = applyHibernation(view, iBase, 0.5, _lawOut);
       if (hibForce) { ax += hibForce.ax; ay += hibForce.ay; az += hibForce.az; }
     }
-    if (active[LAW_INDEXES.IMMUNITY]) applyImmunity(view, iBase, 0.5);
+    if (on_IMMUNITY) applyImmunity(view, iBase, 0.5);
 
     // Chemistry
-    if (active[LAW_INDEXES.PHOTOLYSIS]) applyPhotolysis(view, iBase, 0.5);
+    if (on_PHOTOLYSIS) applyPhotolysis(view, iBase, 0.5);
 
     // Thermodynamics
-    if (active[LAW_INDEXES.ADIABATIC]) {
-      const adForce = applyAdiabatic(view, iBase, 0.1);
+    if (on_ADIABATIC) {
+      const adForce = applyAdiabatic(view, iBase, 0.1, _lawOut);
       if (adForce) { ax += adForce.ax; ay += adForce.ay; az += adForce.az; }
     }
-    if (active[LAW_INDEXES.LATENT_HEAT]) applyLatentHeat(view, iBase, 0.1);
-    if (active[LAW_INDEXES.RUNAWAY]) applyRunaway(view, iBase, 0.1);
+    if (on_LATENT_HEAT) applyLatentHeat(view, iBase, 0.1);
+    if (on_RUNAWAY) applyRunaway(view, iBase, 0.1);
 
     // Metaphysics
-    if (active[LAW_INDEXES.CONSCIOUSNESS]) applyConsciousness(view, iBase, 0.5);
+    if (on_CONSCIOUSNESS) applyConsciousness(view, iBase, 0.5);
 
     // Electromagnetism
-    if (active[LAW_INDEXES.ANTENNA]) applyAntenna(view, iBase, 0.5);
-    if (active[LAW_INDEXES.SHIELDING]) applyShielding(view, iBase, 0.5);
+    if (on_ANTENNA) applyAntenna(view, iBase, 0.5);
+    if (on_SHIELDING) applyShielding(view, iBase, 0.5);
 
     // Information
-    if (active[LAW_INDEXES.ENCRYPTION]) applyEncryption(view, iBase, 0.5);
+    if (on_ENCRYPTION) applyEncryption(view, iBase, 0.5);
 
     // Quantum
-    if (active[LAW_INDEXES.SUPERPOSITION]) {
-      const supForce = applySuperposition(view, iBase, 0.05, prng);
+    if (on_SUPERPOSITION) {
+      const supForce = applySuperposition(view, iBase, 0.05, prng, _lawOut);
       if (supForce) { ax += supForce.ax; ay += supForce.ay; az += supForce.az; }
     }
-    if (active[LAW_INDEXES.TUNNELING]) applyTunneling(view, iBase, 0.5, prng);
-    if (active[LAW_INDEXES.DECOHERENCE]) {
-      const decForce = applyDecoherence(view, iBase, 0.1);
+    if (on_TUNNELING) applyTunneling(view, iBase, 0.5, prng);
+    if (on_DECOHERENCE) {
+      const decForce = applyDecoherence(view, iBase, 0.1, _lawOut);
       if (decForce) { ax += decForce.ax; ay += decForce.ay; az += decForce.az; }
     }
-    if (active[LAW_INDEXES.WAVE_PARTICLE]) {
-      const wpForce = applyWaveParticle(view, iBase, 0.1);
+    if (on_WAVE_PARTICLE) {
+      const wpForce = applyWaveParticle(view, iBase, 0.1, _lawOut);
       if (wpForce) { ax += wpForce.ax; ay += wpForce.ay; az += wpForce.az; }
     }
-    if (active[LAW_INDEXES.UNCERTAINTY]) {
-      const uncForce = applyUncertainty(view, iBase, 0.1, prng);
+    if (on_UNCERTAINTY) {
+      const uncForce = applyUncertainty(view, iBase, 0.1, prng, _lawOut);
       if (uncForce) { ax += uncForce.ax; ay += uncForce.ay; az += uncForce.az; }
     }
-    if (active[LAW_INDEXES.TELEPORT]) applyTeleport(view, iBase, 0.5, prng);
-    if (active[LAW_INDEXES.PLANCK]) applyPlanck(view, iBase, 0.5);
-    if (active[LAW_INDEXES.SPIN]) {
-      const spinForce = applySpin(view, iBase, 0.05, prng);
+    if (on_TELEPORT) applyTeleport(view, iBase, 0.5, prng);
+    if (on_PLANCK) applyPlanck(view, iBase, 0.5);
+    if (on_SPIN) {
+      const spinForce = applySpin(view, iBase, 0.05, prng, _lawOut);
       if (spinForce) { ax += spinForce.ax; ay += spinForce.ay; az += spinForce.az; }
     }
-    if (active[LAW_INDEXES.SPECTRAL]) applySpectral(view, iBase, 0.5);
-    if (active[LAW_INDEXES.WAVEFUNCTION]) applyWavefunction(view, iBase, 0.5);
-    if (active[LAW_INDEXES.HYPERPLANE]) {
-      const hypForce = applyHyperplane(view, iBase, 1.0);
+    if (on_SPECTRAL) applySpectral(view, iBase, 0.5);
+    if (on_WAVEFUNCTION) applyWavefunction(view, iBase, 0.5);
+    if (on_HYPERPLANE) {
+      const hypForce = applyHyperplane(view, iBase, 1.0, _lawOut);
       if (hypForce) { ax += hypForce.ax; ay += hypForce.ay; az += hypForce.az; }
     }
 
-    // Per-particle laws may mutate position in-place (TUNNELING, UNCERTAINTY,
-    // TELEPORT, WAVEFUNCTION); fold those changes into the local position so
-    // later phases and the final writeback see them — while keeping the
-    // collision/softbody push captured above.
     px = view[iBase + S.POS_X] + softbodyDX;
     py = view[iBase + S.POS_Y] + softbodyDY;
     pz = view[iBase + S.POS_Z] + softbodyDZ;
 
     // ── New law types (per-particle) ──
-
-    // Entanglement — correlated link lifecycle only (no-signaling): no forces,
-    // no signal relay; the pair's shared phase decoheres and collapses on both
-    // sides when a partner dies or the correlation expires.
-    if (active[LAW_INDEXES.ENTANGLEMENT]) {
+    if (on_ENTANGLEMENT) {
       applyEntanglement(iBase);
     }
 
-    // History — write presence into the spatial memory field, then drift
-    // along the local memory-field gradient (archaeology as a force).
-    // ── Field system — advance the medium once per solve ──
-  // Ambient seeding toward the FIELD_* sliders + diffusion/decay + advection.
-  if (fieldsOn) {
-    advanceFields(fieldSystem, dt, WP);
-  }
-
-  if (active[LAW_INDEXES.HISTORY]) {
+    if (on_HISTORY) {
       applyHistoryWrite(iBase, px, py, pz, worldSize);
-      const histForce = applyHistoryForce(iBase, px, py, pz, worldSize, 0.8 * syn[LAW_INDEXES.HISTORY]);
+      const histForce = applyHistoryForce(iBase, px, py, pz, worldSize, 0.8 * syn[LAW_INDEXES.HISTORY], _lawOut);
       if (histForce) {
         ax += histForce.ax;
         ay += histForce.ay;
@@ -1475,106 +1598,100 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     }
 
     // ── Field system (v8.2 E.1): ambient medium forces ──
-    // Vector fields (WIND/EM) push along their flow; scalar fields
-    // (THERMAL/INFO) push down-gradient; gravity wells pull radially.
     if (fieldsOn) {
-      const ff = sampleFieldForces(fieldSystem, px, py, pz, WP);
+      const ff = sampleFieldForces(fieldSystem, px, py, pz, WP, _fieldOut);
       ax += ff.ax;
       ay += ff.ay;
       az += ff.az;
-      const wf = wellForce(fieldSystem, px, py, pz, WP);
+      const wf = wellForce(fieldSystem, px, py, pz, WP, _wellOut);
       ax += wf.ax;
       ay += wf.ay;
       az += wf.az;
     }
 
     // ── Drag ──
-
-    if (active[LAW_INDEXES.DRAG]) {
-      const viscosity = (dnaI[DNA_INDEXES.VISCOSITY] || 0.98) * (Number.isFinite(WP.VISCOSITY) ? WP.VISCOSITY : 1);
-      const dragFactor = Math.pow(viscosity, localTimeStep);
-      ax -= vx * (1 - dragFactor) * 10;
-      ay -= vy * (1 - dragFactor) * 10;
-      az -= vz * (1 - dragFactor) * 10;
-
-      // FRICTION DNA = velocity-dependent drag — same law family (kinetic
-      // dampening). Gated with DRAG so no movement effect runs lawless.
+    if (on_DRAG) {
+      const viscosity = (dnaI[DNA_INDEXES.VISCOSITY] || 0.98) * wpViscosity;
+      const dragFactor = localTimeStep === 1 ? viscosity : Math.pow(viscosity, localTimeStep);
+      const dragCoeff = (1 - dragFactor) * 10;
       const friction = dnaI[DNA_INDEXES.FRICTION] || 0.01;
-      ax -= vx * friction;
-      ay -= vy * friction;
-      az -= vz * friction;
+      const totalDrag = dragCoeff + friction;
+      ax -= vx * totalDrag;
+      ay -= vy * totalDrag;
+      az -= vz * totalDrag;
     }
 
     // Entropy (jitter)
-    if (active[LAW_INDEXES.ENTR]) {
-      const jitter = (dnaI[DNA_INDEXES.JITTER] || 0.05) * (Number.isFinite(WP.ENTROPY) ? WP.ENTROPY : 1);
+    if (on_ENTR) {
+      const jitter = (dnaI[DNA_INDEXES.JITTER] || 0.05) * wpEntropy;
       const jitterMult = syn[LAW_INDEXES.ENTR];
       ax += (prng() - 0.5) * jitter * jitterMult * localTimeStep;
       ay += (prng() - 0.5) * jitter * jitterMult * localTimeStep;
       az += (prng() - 0.5) * jitter * jitterMult * 0.3 * localTimeStep;
     }
 
-    // ── Force clamping (goal-engine tunable ceiling + global force scale) ──
+    // ── Inertial force scaling (MASS_INERTIA / Mechanics INERTIA) ──
+    if (on_MASS_INERTIA) {
+      const mi = applyMassInertia(view, iBase, ax, ay, az, 0.5 * syn[LAW_INDEXES.MASS_INERTIA], _lawOut);
+      if (mi) { ax = mi.ax; ay = mi.ay; az = mi.az; }
+    }
+    if (on_INERTIA) {
+      const inr = applyInertia(view, iBase, ax, ay, az, 1.0, _lawOut);
+      if (inr) { ax = inr.ax; ay = inr.ay; az = inr.az; }
+    }
 
-    ax *= runtimeConfig.forceScale;
-    ay *= runtimeConfig.forceScale;
-    az *= runtimeConfig.forceScale;
-    const forceMag = Math.sqrt(ax * ax + ay * ay + az * az);
-    const forceCap = Math.min(MAX_FORCE, Math.max(0.1, runtimeConfig.maxForce));
-    if (forceMag > forceCap) {
-      const scale = forceCap / forceMag;
+    // ── Force clamping ──
+    ax *= forceScaleCfg;
+    ay *= forceScaleCfg;
+    az *= forceScaleCfg;
+    const forceMagSq = ax * ax + ay * ay + az * az;
+    if (forceMagSq > forceCapCfg * forceCapCfg) {
+      const scale = forceCapCfg / Math.sqrt(forceMagSq);
       ax *= scale;
       ay *= scale;
       az *= scale;
     }
 
     // ── Integration: velocity (apply forces) ──
-
     const inertia = dnaI[DNA_INDEXES.INERTIA] || 1.0;
-    const invMass = 1.0 / mass;
-    // Laws that wrote velocity deltas directly to the buffer during force
-    // accumulation (CHAOS, DIMENSIONALITY, thermal currents) must be folded
-    // into the local velocity before integration.
+    const invMassInertia = localTimeStep / (mass * inertia);
     vx = view[iBase + S.VEL_X];
     vy = view[iBase + S.VEL_Y];
     vz = view[iBase + S.VEL_Z];
-    vx += (ax * localTimeStep * invMass) / inertia;
-    vy += (ay * localTimeStep * invMass) / inertia;
-    vz += (az * localTimeStep * invMass) / inertia;
+    vx += ax * invMassInertia;
+    vy += ay * invMassInertia;
+    vz += az * invMassInertia;
 
     // Will — self-propulsion (applies boost along current velocity)
-    const preWillVx = view[iBase + S.VEL_X];
-    const preWillVy = view[iBase + S.VEL_Y];
-    const preWillVz = view[iBase + S.VEL_Z];
-    applyWill(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.WILL]);
-    // Fold Will's in-place boost into the local velocity copy.
-    vx += view[iBase + S.VEL_X] - preWillVx;
-    vy += view[iBase + S.VEL_Y] - preWillVy;
-    vz += view[iBase + S.VEL_Z] - preWillVz;
+    if (on_WILL) {
+      const preWillVx = view[iBase + S.VEL_X];
+      const preWillVy = view[iBase + S.VEL_Y];
+      const preWillVz = view[iBase + S.VEL_Z];
+      applyWill(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.WILL]);
+      vx += view[iBase + S.VEL_X] - preWillVx;
+      vy += view[iBase + S.VEL_Y] - preWillVy;
+      vz += view[iBase + S.VEL_Z] - preWillVz;
+    }
 
     // ── Global drag multiplier (goal-engine tunable) — gated by DRAG ──
-
-    if (active[LAW_INDEXES.DRAG]) {
-      vx *= runtimeConfig.dragMultiplier;
-      vy *= runtimeConfig.dragMultiplier;
-      vz *= runtimeConfig.dragMultiplier;
+    if (on_DRAG) {
+      vx *= dragMultCfg;
+      vy *= dragMultCfg;
+      vz *= dragMultCfg;
     }
 
     // ── World params: WIND (constant +X drift) + DAMPING (global decay) ──
-
-    const worldDamp = Math.pow(1 - (Number.isFinite(WP.DAMPING) ? WP.DAMPING : 0) / 100, localTimeStep);
+    const worldDamp = localTimeStep === dt ? globalWorldDamp : Math.pow(wpDampingBase, localTimeStep);
     if (worldDamp !== 1) {
       vx *= worldDamp;
       vy *= worldDamp;
       vz *= worldDamp;
     }
-    if (WP.WIND) vx += WP.WIND * 0.5 * localTimeStep;
+    if (wpWind) vx += wpWind * 0.5 * localTimeStep;
 
-    // ── TORQUE DNA: rotational momentum — gently rotate the velocity vector
-    //    around the Z axis (higher |TORQUE| = faster spin; sign = direction) ──
+    // ── TORQUE DNA: rotational momentum ──
     const torque = dnaI[DNA_INDEXES.TORQUE] || 0;
-    if (Math.abs(torque) > 0.001) {
+    if (torque > 0.001 || torque < -0.001) {
       const ang = torque * 0.02 * localTimeStep;
       const c = Math.cos(ang);
       const s = Math.sin(ang);
@@ -1585,67 +1702,46 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     }
 
     // ── Integration: position ──
-
     px += vx * localTimeStep;
     py += vy * localTimeStep;
     pz += vz * localTimeStep;
 
     // ── Velocity clamping ──
-    // Runs AFTER the position step so wall-bounce velocities (set in the soft-
-    // wall block below, e.g. WALL_REFLECT 2 → 200% bounce) get to move the
-    // particle for one tick before the hard MAX_VELOCITY cap reins them in.
-
     const dnaMaxVel = dnaI[DNA_INDEXES.MAX_VELOCITY] || MAX_VELOCITY;
-    const velLimit = Math.min(dnaMaxVel, MAX_VELOCITY);
-    const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
-    if (speed > velLimit) {
-      const vScale = velLimit / speed;
+    const velLimit = dnaMaxVel < MAX_VELOCITY ? dnaMaxVel : MAX_VELOCITY;
+    const speedSq = vx * vx + vy * vy + vz * vz;
+    if (speedSq > velLimit * velLimit) {
+      const vScale = velLimit / Math.sqrt(speedSq);
       vx *= vScale;
       vy *= vScale;
       vz *= vScale;
     }
 
     // ── Toroidal wrapping ──
-    // TOROIDAL EDGES world param (the WRAP law was retired into WORLD →
-    // SIMULATION RULES): 1 = wrap around edges, 0 = soft walls (WALL REFLECT).
-
-    if (!Number.isFinite(WP.TOROIDAL) || WP.TOROIDAL !== 0) {
-      px = ((px % worldSize) + worldSize) % worldSize;
-      py = ((py % worldSize) + worldSize) % worldSize;
-      pz = ((pz % worldSize) + worldSize) % worldSize;
+    if (wpToroidal) {
+      if (px < 0 || px >= worldSize) px = ((px % worldSize) + worldSize) % worldSize;
+      if (py < 0 || py >= worldSize) py = ((py % worldSize) + worldSize) % worldSize;
+      if (pz < 0 || pz >= worldSize) pz = ((pz % worldSize) + worldSize) % worldSize;
     } else {
-      // Clamp to world bounds (soft wall). WALL_REFLECT slider: 0 = 100%
-      // absorption, 1 = 100% reflect (default), 2 = 200% reflect.
-      const wallReflect = Number.isFinite(WP.WALL_REFLECT) ? WP.WALL_REFLECT : 1;
-      if (px < 0) { px = 0; vx = Math.abs(vx) * wallReflect; }
-      else if (px >= worldSize) { px = worldSize - 0.01; vx = -Math.abs(vx) * wallReflect; }
-      if (py < 0) { py = 0; vy = Math.abs(vy) * wallReflect; }
-      else if (py >= worldSize) { py = worldSize - 0.01; vy = -Math.abs(vy) * wallReflect; }
-      if (pz < 0) { pz = 0; vz = Math.abs(vz) * wallReflect; }
-      else if (pz >= worldSize) { pz = worldSize - 0.01; vz = -Math.abs(vz) * wallReflect; }
+      if (px < 0) { px = 0; vx = Math.abs(vx) * wpWallReflect; }
+      else if (px >= worldSize) { px = worldSize - 0.01; vx = -Math.abs(vx) * wpWallReflect; }
+      if (py < 0) { py = 0; vy = Math.abs(vy) * wpWallReflect; }
+      else if (py >= worldSize) { py = worldSize - 0.01; vy = -Math.abs(vy) * wpWallReflect; }
+      if (pz < 0) { pz = 0; vz = Math.abs(vz) * wpWallReflect; }
+      else if (pz >= worldSize) { pz = worldSize - 0.01; vz = -Math.abs(vz) * wpWallReflect; }
     }
 
     // ── Field medium: portals + hard walls (v8.2 E.1) ──
-    // Portals teleport matter between paired cells (ambient feature - any
-    // law on). Walls are impassable only while the COLL law (the hard-matter
-    // toggle) is on; ghost laws (TUNNELING / TELEPORT / ASTRAL) pass through.
-    // The response is velocity-only: push out of the wall cell and reflect
-    // the velocity component pointing into it.
     if (fieldsOn && fieldSystem.portals.length > 0) {
-      const dest = portalAt(fieldSystem, px, py, pz);
+      const dest = portalAt(fieldSystem, px, py, pz, _portalOut);
       if (dest) {
         px = dest.x;
         py = dest.y;
         pz = dest.z;
       }
     }
-    if (
-      active[LAW_INDEXES.COLL] &&
-      fieldsOn &&
-      fieldSystem.hasWalls &&
-      !(active[LAW_INDEXES.TUNNELING] || active[LAW_INDEXES.TELEPORT] || active[LAW_INDEXES.ASTRAL])
-    ) {
-      const w = resolveWall(fieldSystem, px, py, pz, vx, vy, vz);
+    if (on_COLL && fieldsOn && fieldSystem.hasWalls && !ghostPass) {
+      const w = resolveWall(fieldSystem, px, py, pz, vx, vy, vz, _wallOut);
       px = w.px;
       py = w.py;
       pz = w.pz;
@@ -1655,15 +1751,14 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     }
 
     // ── NaN guard ──
-
     if (
       !Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz) ||
       !Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz) ||
       !Number.isFinite(mass)
     ) {
-      px = worldSize * 0.5 + (prng() - 0.5) * 10;
-      py = worldSize * 0.5 + (prng() - 0.5) * 10;
-      pz = worldSize * 0.5 + (prng() - 0.5) * 10;
+      px = halfWorld + (prng() - 0.5) * 10;
+      py = halfWorld + (prng() - 0.5) * 10;
+      pz = halfWorld + (prng() - 0.5) * 10;
       vx = 0;
       vy = 0;
       vz = 0;
@@ -1673,54 +1768,54 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     // ── Write back to buffer ──
 
     // Bond/Polymer non-overlap constraint
-    // v8.16: reuse saved neighbor list from main loop
     if (hasBondOrPolymer) {
+      const sI = view[iBase + S.SPECIES_ID];
+      const aff = dnaI[DNA_INDEXES.SPECIES_AFFINITY] || 0;
+      const bondAngle = dnaI[DNA_INDEXES.BOND_ANGLE] || 0;
+      const angleScale = 1 + Math.min(1, Math.abs(bondAngle) / 120);
+      const baseRadI = (dnaI[DNA_INDEXES.BASE_RADIUS] || 5) * 2.5;
+      const stiffness = dnaI[DNA_INDEXES.STIFFNESS] || 0.5;
+      const rA = view[iBase + S.RADIUS] || 1.0;
+
       for (let n2 = 0; n2 < savedLimit; n2++) {
         const bj = nb[n2];
         if (bj === i) continue;
         const bPtr = bj * stride;
         if (view[bPtr + S.DEAD] >= 0.5) continue;
-        
+
         let bx = view[bPtr + S.POS_X] - px;
         let by = view[bPtr + S.POS_Y] - py;
         let bz = view[bPtr + S.POS_Z] - pz;
-        
+
         if (bx > halfWorld) bx -= worldSize; else if (bx < -halfWorld) bx += worldSize;
         if (by > halfWorld) by -= worldSize; else if (by < -halfWorld) by += worldSize;
         if (bz > halfWorld) bz -= worldSize; else if (bz < -halfWorld) bz += worldSize;
-        
-        const bd2 = bx*bx + by*by + bz*bz;
+
+        const bd2 = bx * bx + by * by + bz * bz;
         const bd = Math.sqrt(bd2 + 0.001);
-        const rA = view[iBase + S.RADIUS] || 1.0;
         const rB = view[bPtr + S.RADIUS] || 1.0;
-        const minDist = (rA + rB) * 1.0;
-        
+        const minDist = rA + rB;
+
         if (bd < minDist) {
           const overlap = minDist - bd;
-          const mTotal = mass + view[bPtr + S.MASS];
-          const ratio = view[bPtr + S.MASS] / Math.max(mTotal, 0.001);
-          px -= (bx/bd) * overlap * ratio;
-          py -= (by/bd) * overlap * ratio;
-          pz -= (bz/bd) * overlap * ratio;
+          const mB = view[bPtr + S.MASS];
+          const mTotal = mass + mB;
+          const ratio = mB / (mTotal > 0.001 ? mTotal : 0.001);
+          const invBd = overlap * ratio / bd;
+          px -= bx * invBd;
+          py -= by * invBd;
+          pz -= bz * invBd;
         }
-        
-        // Bond equilibrium distance
-        if (active[LAW_INDEXES.BOND]) {
-          const sI = view[iBase + S.SPECIES_ID];
+
+        if (on_BOND) {
           const sB = view[bPtr + S.SPECIES_ID];
-          const aff = dnaI[DNA_INDEXES.SPECIES_AFFINITY] || 0;
           if ((sI === sB && aff >= 0) || (sI !== sB && aff < 0)) {
-            // BOND_ANGLE DNA (31): favoured cluster geometry — wider angles
-            // reach farther, so the equilibrium bond distance stretches.
-            const bondAngle = dnaI[DNA_INDEXES.BOND_ANGLE] || 0;
-            const angleScale = 1 + Math.min(1, Math.abs(bondAngle) / 120);
-            const eqDist = ((dnaI[DNA_INDEXES.BASE_RADIUS] || 5) * 2.5 + (view[bPtr + S.DNA_CACHE_START + DNA_INDEXES.BASE_RADIUS] || 5) * 2.5) * angleScale;
+            const eqDist = (baseRadI + (view[bPtr + S.DNA_CACHE_START + DNA_INDEXES.BASE_RADIUS] || 5) * 2.5) * angleScale;
             if (bd > eqDist && bd > 0.1) {
-              const stiffness = dnaI[DNA_INDEXES.STIFFNESS] || 0.5;
-              const pull = (bd - eqDist) * stiffness * 0.15;
-              px += (bx/bd) * pull * 0.5;
-              py += (by/bd) * pull * 0.5;
-              pz += (bz/bd) * pull * 0.5;
+              const pull = (bd - eqDist) * stiffness * 0.075 / bd;
+              px += bx * pull;
+              py += by * pull;
+              pz += bz * pull;
             }
           }
         }
@@ -1733,7 +1828,7 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
       !Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz) ||
       !Number.isFinite(mass)
     ) {
-      px = worldSize * 0.5; py = worldSize * 0.5; pz = worldSize * 0.5;
+      px = halfWorld; py = halfWorld; pz = halfWorld;
       vx = 0; vy = 0; vz = 0; mass = 1.0;
     }
     view[iBase + S.POS_X] = px;
@@ -1742,89 +1837,88 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     view[iBase + S.VEL_X] = vx;
     view[iBase + S.VEL_Y] = vy;
     view[iBase + S.VEL_Z] = vz;
-    // Laws may have modified particle mass in-place during the pair loop
-    // (ALLOY fusion, accretion, chemistry mass transfer); fold the buffer
-    // value back into the local copy so the writeback and radius update
-    // reflect it.
     mass = view[iBase + S.MASS];
     view[iBase + S.MASS] = mass;
-    // Age is the particle's own time coordinate (frame count since birth),
-    // advanced here so oscillator phases and lifecycle gating progress with
-    // or without the LIFE law. Frozen entirely when no laws are active.
     view[iBase + S.AGE] = (view[iBase + S.AGE] || 0) + localTimeStep;
 
     // ── Signal decay (emission + decay, gated by COMMS law) ──
-
-    if (active[LAW_INDEXES.COMMS]) {
+    if (on_COMMS) {
       applySignalDecay(lawState, view, iBase, dnaI, localTimeStep);
     }
 
     // ── Life cycle ──
-
-    applyLifeCycle(lawState, view, iBase, dnaI, localTimeStep, prng,
-      syn[LAW_INDEXES.LIFE] * runtimeConfig.deathRate, dnaBuffer);
+    if (on_LIFE) {
+      applyLifeCycle(lawState, view, iBase, dnaI, localTimeStep, prng, lifeDeathRate, dnaBuffer);
+    }
 
     // ── Glow ──
-    applyGlowEffect(lawState, view, iBase, dnaI, localTimeStep,
-      syn[LAW_INDEXES.GLOW]);
+    if (on_GLOW) {
+      applyGlowEffect(lawState, view, iBase, dnaI, localTimeStep, syn[LAW_INDEXES.GLOW]);
+    }
 
     // ── Genotype ──
-    applyGenotypeMutation(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.GENOTYPE], prng, dnaBuffer);
+    if (on_GENOTYPE) {
+      applyGenotypeMutation(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.GENOTYPE], prng, dnaBuffer, tickNow);
+    }
 
     // ── Radiation ──
-    applyRadiationDamage(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.RADIATION], prng);
+    if (on_RADIATION) {
+      applyRadiationDamage(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.RADIATION], prng, tickNow);
+    }
 
     // ── Phenotype ──
-    applyPhenotype(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.PHENOTYPE]);
+    if (on_PHENOTYPE) {
+      applyPhenotype(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.PHENOTYPE]);
+    }
 
     // ── Oxidation ──
-    applyOxidationEffect(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.OXIDATION]);
+    if (on_OXIDATION) {
+      applyOxidationEffect(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.OXIDATION]);
+    }
 
     // ── Isomerization ──
-    applyIsomerization(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.ISOMERIZATION], prng, stride);
+    if (on_ISOMERIZATION) {
+      applyIsomerization(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.ISOMERIZATION], prng, stride);
+    }
 
     // ── Phase Radiation ──
-    applyPhaseRadiation(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.PHASE_RADIATION]);
+    if (on_PHASE_RADIATION) {
+      applyPhaseRadiation(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.PHASE_RADIATION]);
+    }
 
     // ── Sublimation ──
-    applySublimation(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.SUBLIMATION], prng);
+    if (on_SUBLIMATION) {
+      applySublimation(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.SUBLIMATION], prng);
+    }
 
     // ── Thermal jitter (HEAT) ──
-
-    applyThermalJitter(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.HEAT], prng);
+    if (on_HEAT) {
+      applyThermalJitter(lawState, view, iBase, localTimeStep, heatSynergy, prng);
+    }
 
     // ── Cold damping (COLD) ──
-
-    applyColdDamping(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.COLD]);
+    if (on_COLD) {
+      applyColdDamping(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.COLD]);
+    }
 
     // ── Convection ──
-
-    applyConvection(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.CONVECTION]);
+    if (on_CONVECTION) {
+      applyConvection(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.CONVECTION]);
+    }
 
     // ── Reproduction ──
-
-    const offspring = applyReproduction(lawState, view, iBase, dnaI, prng,
-      syn[LAW_INDEXES.REPRO] * runtimeConfig.birthRate, dnaBuffer, localTimeStep);
-    if (offspring) {
-      _offspringRing[_ringWrite] = offspring;
-      _ringWrite = (_ringWrite + 1) % OFFSPRING_RING_SIZE;
+    if (on_REPRO) {
+      const offspring = applyReproduction(lawState, view, iBase, dnaI, prng, reproBirthRate, dnaBuffer, localTimeStep);
+      if (offspring) {
+        _offspringRing[_ringWrite] = offspring;
+        _ringWrite = (_ringWrite + 1) % OFFSPRING_RING_SIZE;
+      }
     }
 
     // ── Update radius from mass ──
-
     const baseRadius = dnaI[DNA_INDEXES.BASE_RADIUS] || 2.0;
-    let radiusOut = baseRadius * Math.pow(mass, 0.333);
-    if (active[LAW_INDEXES.PHENOTYPE]) {
+    let radiusOut = baseRadius * Math.cbrt(mass);
+    if (on_PHENOTYPE) {
       const energy = view[iBase + S.ENERGY];
       if (Number.isFinite(energy)) {
         radiusOut *= 1 + (energy / 200 - 0.5) * 0.5 * syn[LAW_INDEXES.PHENOTYPE];
@@ -1832,29 +1926,15 @@ export function solve(particleBuffer, particleCount, stride, lawState, dnaBuffer
     }
     view[iBase + S.RADIUS] = radiusOut;
 
-    // ── Expansion (runs after the mass-derived radius update so its growth
-    //    toward the DNA base radius is not overwritten) ──
-    if (active[LAW_INDEXES.EXPANSION]) applyExpansion(view, iBase, 0.1);
+    // ── Expansion ──
+    if (on_EXPANSION) applyExpansion(view, iBase, 0.1);
 
-    // ── Melt ──
-    applyMelt(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.MELT], dnaBuffer);
-
-    // ── Boil ──
-    applyBoil(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.BOIL], prng);
-
-    // ── Condense ──
-    applyCondense(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.CONDENSE]);
-
-    // ── Deposit ──
-    applyDeposit(lawState, view, iBase, localTimeStep,
-      syn[LAW_INDEXES.DEPOSIT]);
-
-    // ── Exothermic ──
-    applyExothermic(lawState, view, iBase,
-      localTimeStep, syn[LAW_INDEXES.EXOTHERMIC]);
+    // ── Melt / Boil / Condense / Deposit / Exothermic ──
+    if (on_MELT) applyMelt(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.MELT], dnaBuffer);
+    if (on_BOIL) applyBoil(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.BOIL], prng);
+    if (on_CONDENSE) applyCondense(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.CONDENSE]);
+    if (on_DEPOSIT) applyDeposit(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.DEPOSIT]);
+    if (on_EXOTHERMIC) applyExothermic(lawState, view, iBase, localTimeStep, syn[LAW_INDEXES.EXOTHERMIC]);
 
   }
 

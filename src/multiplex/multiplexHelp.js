@@ -17,11 +17,17 @@ const MOVE_TOLERANCE = 10; // px — cancels the long-press while dragging
  */
 export const MULTIPLEX_HELP_DB = {
   // ── Setup screen ──
+  presets: {
+    section: 'setup',
+    title: 'MULTIPLEX PRESETS',
+    hint: 'Curated one-tap layouts & tuning profiles (long-press ⚛️).',
+    explanation: 'Long-press the ⚛️ toolbar button from the main app to open the preset launcher directly, or apply a preset strip chip inside Setup. Includes the 5×10 SMOOTH SWARM preset (50 varied futures tuned with 1% scale, 64-interaction shard cap, and eco Tile-Atlas rendering).',
+  },
   grid: {
     section: 'setup',
     title: 'GRID',
-    hint: 'How many concurrent simulations to run.',
-    explanation: 'Columns × Rows (1×1 up to 4×4, max 16 shards). Each shard is an independent simulation derived from the selected one. More shards shrink the per-shard population cap on an inverse-square-root curve so the combined physics budget stays bounded.',
+    hint: 'How many concurrent simulations to run (up to 256).',
+    explanation: 'Columns × Rows (any layout up to 256 concurrent shards / 16×16; defaults to 3×5). Above 16 shards, Chaos Multiplex activates Shard Sharding: compact per-shard memory, a shared Tile-Atlas canvas, and parallel/batched execution.',
   },
   randomize: {
     section: 'setup',
@@ -68,8 +74,8 @@ export const MULTIPLEX_HELP_DB = {
   popScale: {
     section: 'setup',
     title: 'POP SCALE',
-    hint: 'Scales the dynamic per-shard population cap.',
-    explanation: 'A 0.25–1 multiplier on the per-shard population cap. Lower values make shards lighter and faster to simulate; the cap never drops below 250 particles per shard.',
+    hint: 'Scales per-shard population cap and world size (1%–100%).',
+    explanation: 'A 0.01–1 (1%–100%) multiplier on the per-shard population cap that also scales shard world size proportionally (L × ∛scale) so spatial density stays balanced. Lower values make shards much lighter and faster to simulate; the cap never drops below 250 particles per shard.',
   },
   seed: {
     section: 'setup',
@@ -150,6 +156,30 @@ export const MULTIPLEX_HELP_DB = {
     title: 'IMPORT ON EXIT',
     hint: 'Import the selected shard when leaving.',
     explanation: 'On exit, the selected shard\u2019s particles, species DNA and law state are copied into the main simulation, and the world resets its offspring/intelligence systems around them.',
+  },
+  shardMode: {
+    section: 'runtime',
+    title: 'SHARD MODE',
+    hint: 'Execution strategy for >16× shard grids.',
+    explanation: 'AUTO uses a multi-worker Web Worker pool above 16 shards (or time-sliced batching when SharedArrayBuffer is unavailable) and synchronous stepping up to 16×. WORKERS forces parallel slice workers, BATCHED steps a slice per frame, and SYNC steps all shards every frame.',
+  },
+  shardSliceSize: {
+    section: 'runtime',
+    title: 'SLICE SIZE',
+    hint: 'Shards stepped per frame in BATCHED mode (1–32).',
+    explanation: 'Maximum number of shards solved per frame when time-slicing a large (>16×) shard grid round-robin. Smaller slices preserve 60fps; larger slices turn generations faster.',
+  },
+  shardBudgetMs: {
+    section: 'runtime',
+    title: 'FRAME BUDGET',
+    hint: 'Soft CPU millisecond cap per batched frame (0 = exact slice).',
+    explanation: 'Stops advancing additional shards in the current frame once elapsed solve time reaches this budget (in ms), preventing UI stutter on massive 64×–256× grids. Set to 0 (EXACT) to always complete the full SLICE SIZE.',
+  },
+  shardMaxInteractions: {
+    section: 'runtime',
+    title: 'MAX INT / SHARD',
+    hint: 'Per-shard pairwise interaction cap (0 = WORLD default).',
+    explanation: 'Explicitly overrides MAX_INTERACTIONS on each derived shard without altering your main world slider. Lower caps (e.g. 64 for 5×10 SMOOTH SWARM) keep dense 50-sim grids silky smooth.',
   },
   // ── Fitness ──
   fitnessWeights: {

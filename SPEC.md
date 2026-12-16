@@ -1,7 +1,7 @@
 # Feature Specification: VEPA4 — Integrated Intelligence
 
 **Version**: 9.1.2 | **Date**: 2026-08-26 | **Base**: VEPA4 integrated intelligence
-**Audit input**: `audit/FULL_AUDIT_2026-08-01.md`
+**Spec tree**: `./docs/spec/README.md` | **Law audits**: `./docs/audit/`
 
 ## Problem Statement
 
@@ -19,7 +19,7 @@ The repository includes a deterministic, dependency-free specification generator
 - **Commits:** [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/)
   is mandatory — `feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert`
   with scopes, `!`/`BREAKING CHANGE:` for breaking changes. Release commits use
-  `chore(release): v7.0.0 — <summary>` and tags are `v7.0.0`.
+  `chore(release): v<version> — <summary>` and tags are `v<version>`.
 
 VEPA v3 recreated the simulation with clean module boundaries, but the five
 intelligence engines — Insight, Narrative, Goal, Lineage, Timeline — were left
@@ -47,9 +47,11 @@ intelligence through a live dashboard.
 - No additional worker modes beyond the deterministic Web Worker path; the
   main-thread solver remains the compatibility fallback when SharedArrayBuffer
   is unavailable.
-- No changes to the v2 legacy tree (`src/`, root `index.html`).
-- No new laws beyond the current mapped law contract; law additions require
-  explicit category, state, help, dispatch, audit, and test updates.
+- No changes to the archived v2 legacy tree (`gemquota/vepa-archive`); VEPA4
+  owns the repository root.
+- Law additions beyond the current 136-law / 9-category contract in
+  `src/constants.js` require explicit category, 5-word bitmask (`low`/`high`/`ext`/`quad`/`penta`),
+  help, dispatch, and test updates.
 
 ## Architecture
 
@@ -86,11 +88,13 @@ synchronous main-thread solver fallback.
   product of receiver × sender TUNING_CH1-4; SIGNAL_RESP converts delivery
   into attraction force + energy; MEMORY accumulates.
 
-### Predation law
+### Predation law & current law roster
 
-`LAW_INDEXES.PREDATION = 51`, `LAW_COUNT = 52`, added to the biology category,
-`LAW_HELP_DB`, and the law-grid icon map. Solver dispatches `applyPredation`
-under its own bit instead of TRACK.
+`LAW_INDEXES.PREDATION = 51` was restored in v4.0.0 (`LAW_COUNT = 52`), added to
+the biology category, `LAW_HELP_DB`, and the law-grid icon map, with the solver
+dispatching `applyPredation` under its own bit instead of `TRACK`. Subsequent
+releases expanded the bitmask contract to **136 laws across 9 categories**
+(indices `0–135` tracked across 5 `Uint32Array` words in `src/state/lawState.js`).
 
 ### Goal-engine tunables
 
@@ -113,7 +117,7 @@ integration, and REPRO/LIFE synergy points. Insight consumes `scanInterval` /
 4. **Dashboard renders**: the WORLD tab shows the intelligence section with
    live counters, REC toggle, and scrub slider. *(DOM-driven, no unit test —
    manual verify in browser)*
-5. **No regressions**: `npm test` green (39 tests), `vite build` succeeds.
+5. **No regressions**: full Vitest suite green (`npm test` — currently 88 files / 874 tests; originally 39 tests in v4.0.0) and `npm run build` succeeds.
 
 ## User Stories
 

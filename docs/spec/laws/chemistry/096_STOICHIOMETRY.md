@@ -8,7 +8,7 @@
 | Category | chemistry |
 | Color | YELLOW |
 | Status | wired |
-| Solver gate references | 2 |
+| Solver gate references | 1 |
 | Help source | LAW_HELP_DB |
 
 ## Parameters
@@ -26,13 +26,13 @@
 
 ## Implementation evidence
 
-[src/physics/lawgroups/chemistryLaws.js](../../../../src/physics/lawgroups/chemistryLaws.js)
+[src/physics/solver.js](src/physics/solver.js)
 
 ## Verification evidence
 
-- Tests: [tests/audit/batch_25.test.js](../../../../tests/audit/batch_25.test.js)
-- Audits: [docs/audit/laws/a3/stage-1/96_STOICHIOMETRY.md](../../../audit/laws/a3/stage-1/96_STOICHIOMETRY.md), [docs/audit/laws/a3/stage-2/96_STOICHIOMETRY.md](../../../audit/laws/a3/stage-2/96_STOICHIOMETRY.md), [docs/audit/laws/a3/stage-3/96_STOICHIOMETRY.md](../../../audit/laws/a3/stage-3/96_STOICHIOMETRY.md)
+- Tests: [tests/audit/batch_25.test.js](tests/audit/batch_25.test.js)
+- Audits: [docs/audit/laws/a3/all_category_docs.md](docs/audit/laws/a3/all_category_docs.md), [docs/audit/laws/a3/all_stage_1.md](docs/audit/laws/a3/all_stage_1.md), [docs/audit/laws/a3/all_stage_2.md](docs/audit/laws/a3/all_stage_2.md), [docs/audit/laws/a3/all_stage_3.md](docs/audit/laws/a3/all_stage_3.md), [docs/audit/laws/a3/audit_progress.md](docs/audit/laws/a3/audit_progress.md), [docs/audit/laws/a3/chemistry.md](docs/audit/laws/a3/chemistry.md), [docs/audit/laws/a3/mega_law_audit_ensemble.md](docs/audit/laws/a3/mega_law_audit_ensemble.md), [docs/audit/laws/a3/stage-1/96_STOICHIOMETRY.md](docs/audit/laws/a3/stage-1/96_STOICHIOMETRY.md), [docs/audit/laws/a3/stage-2/96_STOICHIOMETRY.md](docs/audit/laws/a3/stage-2/96_STOICHIOMETRY.md), [docs/audit/laws/a3/stage-3/96_STOICHIOMETRY.md](docs/audit/laws/a3/stage-3/96_STOICHIOMETRY.md)
 
 ## Interpretation boundary
 
-This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/lawgroups/SPEC.md](../../../../src/physics/lawgroups/SPEC.md).
+This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/solver.js](src/physics/solver.js) and [SPEC.md](SPEC.md).

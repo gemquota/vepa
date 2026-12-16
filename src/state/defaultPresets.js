@@ -7,10 +7,9 @@ export const PRIME_DEFAULT = {
     name: 'PRIME_DEFAULT',
     speciesCount: 5,
     worldParams: {
-        worldSize: 800,
-        entropy: 0.1,
-        gravity: 0.5,
-        dt: 1.0,
+        WORLD_SIZE: 2000,
+        ENTROPY: 1,
+        GLOBAL_G: 1,
     },
     species: [
         {

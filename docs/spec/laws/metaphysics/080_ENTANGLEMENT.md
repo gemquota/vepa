@@ -8,7 +8,7 @@
 | Category | metaphysics |
 | Color | TEAL |
 | Status | wired |
-| Solver gate references | 2 |
+| Solver gate references | 1 |
 | Help source | LAW_HELP_DB |
 
 ## Parameters
@@ -26,13 +26,13 @@
 
 ## Implementation evidence
 
-[src/physics/laws.js](../../../../src/physics/laws.js)
+[src/physics/laws.js](src/physics/laws.js), [src/physics/mergePhysics.js](src/physics/mergePhysics.js), [src/physics/solver.js](src/physics/solver.js), [src/physics/synergy.js](src/physics/synergy.js)
 
 ## Verification evidence
 
-- Tests: [tests/audit/batch_21.test.js](../../../../tests/audit/batch_21.test.js), [tests/unit/lawCategories.test.js](../../../../tests/unit/lawCategories.test.js), [tests/unit/quantumMacro.test.js](../../../../tests/unit/quantumMacro.test.js), [tests/unit/synergyCache.test.js](../../../../tests/unit/synergyCache.test.js)
-- Audits: [docs/audit/laws/a3/stage-1/80_ENTANGLEMENT.md](../../../audit/laws/a3/stage-1/80_ENTANGLEMENT.md), [docs/audit/laws/a3/stage-2/80_ENTANGLEMENT.md](../../../audit/laws/a3/stage-2/80_ENTANGLEMENT.md), [docs/audit/laws/a3/stage-3/80_ENTANGLEMENT.md](../../../audit/laws/a3/stage-3/80_ENTANGLEMENT.md)
+- Tests: [tests/audit/batch_21.test.js](tests/audit/batch_21.test.js), [tests/unit/lawCategories.test.js](tests/unit/lawCategories.test.js), [tests/unit/quantumMacro.test.js](tests/unit/quantumMacro.test.js), [tests/unit/synergyCache.test.js](tests/unit/synergyCache.test.js)
+- Audits: [docs/audit/laws/a3/all_category_docs.md](docs/audit/laws/a3/all_category_docs.md), [docs/audit/laws/a3/all_stage_1.md](docs/audit/laws/a3/all_stage_1.md), [docs/audit/laws/a3/all_stage_2.md](docs/audit/laws/a3/all_stage_2.md), [docs/audit/laws/a3/all_stage_3.md](docs/audit/laws/a3/all_stage_3.md), [docs/audit/laws/a3/audit_progress.md](docs/audit/laws/a3/audit_progress.md), [docs/audit/laws/a3/mega_law_audit_ensemble.md](docs/audit/laws/a3/mega_law_audit_ensemble.md), [docs/audit/laws/a3/metaphysics.md](docs/audit/laws/a3/metaphysics.md), [docs/audit/laws/a3/stage-1/80_ENTANGLEMENT.md](docs/audit/laws/a3/stage-1/80_ENTANGLEMENT.md), [docs/audit/laws/a3/stage-2/80_ENTANGLEMENT.md](docs/audit/laws/a3/stage-2/80_ENTANGLEMENT.md), [docs/audit/laws/a3/stage-3/80_ENTANGLEMENT.md](docs/audit/laws/a3/stage-3/80_ENTANGLEMENT.md)
 
 ## Interpretation boundary
 
-This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/lawgroups/SPEC.md](../../../../src/physics/lawgroups/SPEC.md).
+This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/solver.js](src/physics/solver.js) and [SPEC.md](SPEC.md).

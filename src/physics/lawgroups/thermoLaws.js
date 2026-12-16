@@ -21,7 +21,7 @@ function nanGuard(v) {
  * damp speed by a small fraction and add the removed kinetic energy to the
  * particle's temperature. Returns the velocity-reduction force.
  */
-function applyAdiabatic(view, iBase, k) {
+function applyAdiabatic(view, iBase, k, out) {
   const vx = view[iBase + S.VEL_X];
   const vy = view[iBase + S.VEL_Y];
   const vz = view[iBase + S.VEL_Z];
@@ -33,11 +33,11 @@ function applyAdiabatic(view, iBase, k) {
   const removed = 0.5 * mass * (speed * speed - newSpeed * newSpeed);
   view[iBase + S.TEMPERATURE] = nanGuard((view[iBase + S.TEMPERATURE] || 0) + removed);
   const damp = dv / speed;
-  return {
-    ax: clamp(nanGuard(-vx * damp), -50, 50),
-    ay: clamp(nanGuard(-vy * damp), -50, 50),
-    az: clamp(nanGuard(-vz * damp), -50, 50),
-  };
+  const ax = clamp(nanGuard(-vx * damp), -50, 50);
+  const ay = clamp(nanGuard(-vy * damp), -50, 50);
+  const az = clamp(nanGuard(-vz * damp), -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**

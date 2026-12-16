@@ -25,6 +25,8 @@ import {
   restoreShard,
   copyShardToWorld,
   computeShardPopulationCap,
+  computeShardWorldSize,
+  normalizePopulationScale,
   getFitnessReport,
   computeShardMetrics,
   recordDelta,
@@ -33,11 +35,21 @@ import {
   compareShards,
   revertMultiplex,
   MULTIPLEX_DEFAULTS,
+  MAX_SHARDS,
+  ATLAS_SHARD_THRESHOLD,
   MIN_SHARD_POPULATION,
   ALIVE_WINDOW_SIZE,
   ADAPTIVE_INTERVAL_CAP,
   VARIATION_FLOOR,
+  NON_VARIED_PARAM_KEYS,
 } from '../../src/multiplex/multiplex.js';
+import {
+  MULTIPLEX_PRESETS,
+  getMultiplexPreset,
+  resolveMultiplexPresetConfig,
+} from '../../src/multiplex/multiplexPresets.js';
+import { partitionShards, computeWorkerCount } from '../../src/multiplex/shardPool.js';
+import { swapFieldCache, commitFieldCache, ensureFields } from '../../src/physics/fields.js';
 
 const S = STRIDE_INDEXES;
 
@@ -64,7 +76,7 @@ function makeSource(particleCount = 4, laws = null) {
 describe('Chaos Multiplex core', () => {
   it('derives cols×rows shards from the source simulation', () => {
     const mx = createMultiplex(null);
-    startMultiplex(mx, makeSource(), { ...MULTIPLEX_DEFAULTS, cols: 2, rows: 2, variation: 0 }, null);
+    startMultiplex(mx, makeSource(), { ...MULTIPLEX_DEFAULTS, cols: 2, rows: 2, variation: 0, populationScale: 1 }, null);
     expect(mx.active).toBe(true);
     expect(mx.shards.length).toBe(4);
     for (const shard of mx.shards) {
@@ -271,28 +283,86 @@ describe('Multiplex fitness + iteration (v4.6.24)', () => {
     expect(mx.config.renderQuality).toBe('eco');
   });
 
-  it('new defaults: pop scale, seed, substeps, keep-selected, iterate mode, import-on-exit', () => {
-    expect(MULTIPLEX_DEFAULTS.populationScale).toBe(1);
+  it('new defaults: 3×5 grid, 5% pop scale, seed, substeps, keep-selected, iterate mode, import-on-exit', () => {
+    expect(MULTIPLEX_DEFAULTS.cols).toBe(3);
+    expect(MULTIPLEX_DEFAULTS.rows).toBe(5);
+    expect(MULTIPLEX_DEFAULTS.populationScale).toBe(0.05);
     expect(MULTIPLEX_DEFAULTS.seed).toBe(0);
     expect(MULTIPLEX_DEFAULTS.substeps).toBe(1);
     expect(MULTIPLEX_DEFAULTS.keepSelected).toBe(false);
     expect(MULTIPLEX_DEFAULTS.selectAfterIterate).toBe('none');
     expect(MULTIPLEX_DEFAULTS.importOnExit).toBe(true);
     const mx = createMultiplex(null);
-    expect(mx.config.populationScale).toBe(1);
+    expect(mx.config.cols).toBe(3);
+    expect(mx.config.rows).toBe(5);
+    expect(mx.config.populationScale).toBe(0.05);
     expect(mx.config.importOnExit).toBe(true);
     expect(mx.deltaHistory).toEqual([]);
+
+    const mxDefault = createMultiplex(null);
+    startMultiplex(mxDefault, { ...makeSource(4), worldSize: WORLD_SIZE }, undefined, null);
+    expect(mxDefault.config.cols).toBe(3);
+    expect(mxDefault.config.rows).toBe(5);
+    expect(mxDefault.shards).toHaveLength(15);
+    expect(mxDefault.worldSize).toBe(computeShardWorldSize(WORLD_SIZE, 0.05));
+    expect(mxDefault.populationCap).toBe(computeShardPopulationCap(15, 0.05));
+    stopMultiplex(mxDefault);
   });
 
-  it('computeShardPopulationCap respects shard count and the POP SCALE knob', () => {
+  it('computeShardPopulationCap respects shard count and the POP SCALE knob down to 1% (0.01)', () => {
     const single = computeShardPopulationCap(1, 1);
     const many = computeShardPopulationCap(16, 1);
     expect(many).toBeLessThan(single);
     expect(computeShardPopulationCap(16, 0.25)).toBeLessThan(computeShardPopulationCap(16, 1));
+    expect(computeShardPopulationCap(1, 0.01)).toBe(Math.floor(MAX_PARTICLES * 0.01));
+    expect(computeShardPopulationCap(4, 0.01)).toBe(500);
+    expect(computeShardPopulationCap(16, 0.01)).toBe(MIN_SHARD_POPULATION);
+    expect(normalizePopulationScale(0)).toBe(0.01);
+    expect(normalizePopulationScale(0.002)).toBe(0.01);
+    expect(normalizePopulationScale(1.5)).toBe(1);
     // Floor + ceiling
     expect(single).toBeGreaterThanOrEqual(MIN_SHARD_POPULATION);
     expect(single).toBeLessThanOrEqual(MAX_PARTICLES);
     expect(computeShardPopulationCap(1, 1)).toBe(computeShardPopulationCap(1, 1));
+  });
+
+  it('computeShardWorldSize scales world size with ∛scale and rescales clone/spawn/import coordinates', () => {
+    expect(computeShardWorldSize(WORLD_SIZE, 1)).toBe(WORLD_SIZE);
+    const ws1Pct = computeShardWorldSize(WORLD_SIZE, 0.01);
+    expect(ws1Pct).toBe(Math.round(WORLD_SIZE * Math.cbrt(0.01)));
+    // Volume ratio matches 1% population scale
+    expect(Math.pow(ws1Pct / WORLD_SIZE, 3)).toBeCloseTo(0.01, 3);
+
+    // Clone mode rescales positions into the shard's scaled world and copyShardToWorld restores them
+    const src = makeSource(4);
+    const mxClone = createMultiplex(null);
+    startMultiplex(mxClone, { ...src, worldSize: WORLD_SIZE }, {
+      ...MULTIPLEX_DEFAULTS, cols: 1, rows: 1, variation: 0, populationScale: 0.01, deriveMode: 'clone',
+    }, null);
+    expect(mxClone.worldSize).toBe(ws1Pct);
+    expect(mxClone.shards[0].worldSize).toBe(ws1Pct);
+    expect(mxClone.shards[0].view[S.POS_X]).toBeCloseTo(100 * (ws1Pct / WORLD_SIZE), 4);
+    const target = makeSource(1);
+    target.view.fill(0);
+    copyShardToWorld(mxClone.shards[0], { view: target.view, dna: target.dna, laws: target.laws, worldSize: WORLD_SIZE });
+    expect(target.view[S.POS_X]).toBeCloseTo(100, 3);
+    stopMultiplex(mxClone);
+
+    // Spawn mode lays out fresh particles within the scaled worldSize bounds
+    const mxSpawn = createMultiplex(null);
+    startMultiplex(mxSpawn, { ...src, worldSize: WORLD_SIZE }, {
+      ...MULTIPLEX_DEFAULTS, cols: 2, rows: 2, variation: 0, populationScale: 0.01, deriveMode: 'spawn',
+    }, null);
+    const spawned = mxSpawn.shards[0];
+    expect(spawned.worldSize).toBe(ws1Pct);
+    for (let i = 0; i < spawned.count; i++) {
+      const b = i * PARTICLE_STRIDE;
+      expect(spawned.view[b + S.POS_X]).toBeGreaterThanOrEqual(0);
+      expect(spawned.view[b + S.POS_X]).toBeLessThanOrEqual(ws1Pct);
+      expect(spawned.view[b + S.POS_Y]).toBeLessThanOrEqual(ws1Pct);
+      expect(spawned.view[b + S.POS_Z]).toBeLessThanOrEqual(ws1Pct);
+    }
+    stopMultiplex(mxSpawn);
   });
 
   it('per-aspect variation knobs zero out their aspect at full master variation', () => {
@@ -303,7 +373,7 @@ describe('Multiplex fitness + iteration (v4.6.24)', () => {
       const mx = createMultiplex(null);
       startMultiplex(mx, source, {
         ...MULTIPLEX_DEFAULTS, cols: 1, rows: 1,
-        variation: 1, randomizeLaws: true, randomizeDNA: true, randomizePopulation: true,
+        variation: 1, populationScale: 1, randomizeLaws: true, randomizeDNA: true, randomizePopulation: true,
         ...cfg,
       }, null);
       return mx.shards[0];
@@ -476,7 +546,10 @@ describe('Multiplex fitness + iteration (v4.6.24)', () => {
     const b = mk();
     expect(a.sourceSeed).toBe(42);
     expect(b.sourceSeed).toBe(42);
-    expect(Array.from(a.shards[0].view)).toEqual(Array.from(b.shards[0].view));
+    const aView = a.shards[0].view;
+    const bView = b.shards[0].view;
+    expect(aView.length).toBe(bView.length);
+    expect(Buffer.from(aView.buffer).equals(Buffer.from(bView.buffer))).toBe(true);
   });
 
   it('offspring recycle fully-dead slots instead of growing shard.count', () => {
@@ -966,3 +1039,219 @@ describe('per-shard world params (v7.3)', () => {
     runtimeConfig.worldParams = baseParams;
   });
 });
+
+describe('Shard Sharding (>16x up to 256x)', () => {
+  it('supports grids above 16x (25x, 64x, 100x, 256x) with compact memory buffers', () => {
+    expect(MAX_SHARDS).toBe(256);
+    expect(ATLAS_SHARD_THRESHOLD).toBe(16);
+
+    const mx64 = createMultiplex(null);
+    startMultiplex(mx64, mkSource(100, 2), {
+      ...MULTIPLEX_DEFAULTS, cols: 8, rows: 8, populationScale: 0.05, variation: 0.2,
+    }, null);
+    expect(mx64.shards).toHaveLength(64);
+    expect(mx64.populationCap).toBe(computeShardPopulationCap(64, 0.05));
+    // Compact allocation is bounded to maxCount instead of MAX_PARTICLES (100k)
+    expect(mx64.shards[0].view.length).toBe(mx64.shards[0].maxCount * PARTICLE_STRIDE);
+    expect(mx64.shards[0].view.length).toBeLessThan(MAX_PARTICLES * PARTICLE_STRIDE);
+    stopMultiplex(mx64);
+
+    const mx256 = createMultiplex(null);
+    startMultiplex(mx256, mkSource(20, 2), {
+      ...MULTIPLEX_DEFAULTS, cols: 16, rows: 16, populationScale: 0.01, variation: 0,
+    }, null);
+    expect(mx256.shards).toHaveLength(256);
+    expect(mx256.shards[255].view.length).toBe(MIN_SHARD_POPULATION * PARTICLE_STRIDE);
+    const report = getFitnessReport(mx256);
+    expect(report.perShard).toHaveLength(256);
+    stopMultiplex(mx256);
+  });
+
+  it('auto/batched execution slices >16x grids round-robin while sync steps all shards', () => {
+    const mx = createMultiplex(null);
+    startMultiplex(mx, mkSource(4, 2), {
+      ...MULTIPLEX_DEFAULTS,
+      cols: 5,
+      rows: 5, // 25 shards > 16
+      shardMode: 'batched',
+      shardSliceSize: 10,
+      shardBudgetMs: 0, // exact slice
+      variation: 0,
+    }, null);
+    expect(mx.shards).toHaveLength(25);
+
+    stepMultiplex(mx, 0.25, 1, WORLD_SIZE);
+    expect(mx.shardingStats.mode).toBe('batched');
+    expect(mx.shardingStats.stepped).toBe(10);
+    expect(mx.shards[0].tick).toBe(1);
+    expect(mx.shards[10].tick).toBe(0);
+
+    stepMultiplex(mx, 0.25, 1, WORLD_SIZE);
+    stepMultiplex(mx, 0.25, 1, WORLD_SIZE);
+    // 3 ticks * 10 shards = 30 shard steps -> wraps around 25 so every shard has ticked >=1 time
+    for (const shard of mx.shards) {
+      expect(shard.tick).toBeGreaterThanOrEqual(1);
+    }
+    stopMultiplex(mx);
+
+    const mxSync = createMultiplex(null);
+    startMultiplex(mxSync, mkSource(4, 2), {
+      ...MULTIPLEX_DEFAULTS,
+      cols: 5,
+      rows: 5,
+      shardMode: 'sync',
+      variation: 0,
+    }, null);
+    stepMultiplex(mxSync, 0.25, 1, WORLD_SIZE);
+    expect(mxSync.shardingStats.mode).toBe('sync');
+    expect(mxSync.shardingStats.stepped).toBe(25);
+    for (const shard of mxSync.shards) {
+      expect(shard.tick).toBe(1);
+    }
+    stopMultiplex(mxSync);
+  });
+
+  it('partitionShards distributes shards evenly across worker buckets round-robin', () => {
+    const dummy = Array.from({ length: 64 }, (_, id) => ({ id }));
+    const buckets = partitionShards(dummy, 6);
+    expect(buckets).toHaveLength(6);
+    expect(buckets.reduce((s, b) => s + b.length, 0)).toBe(64);
+    expect(buckets[0].length).toBe(11);
+    expect(buckets[5].length).toBe(10);
+    expect(computeWorkerCount(64)).toBeGreaterThanOrEqual(2);
+    expect(computeWorkerCount(64)).toBeLessThanOrEqual(8);
+  });
+
+  it('swapFieldCache/commitFieldCache isolate per-shard field systems cleanly', () => {
+    const slotA = { system: null, fp: '' };
+    const slotB = { system: null, fp: '' };
+
+    const prevA = swapFieldCache(slotA);
+    const sysA = ensureFields(400, { FIELD_GRID_DIM: 12, WALLS_PRESET: 1 });
+    commitFieldCache(slotA, prevA);
+    expect(slotA.system).toBe(sysA);
+
+    const prevB = swapFieldCache(slotB);
+    const sysB = ensureFields(400, { FIELD_GRID_DIM: 12, WALLS_PRESET: 2 });
+    commitFieldCache(slotB, prevB);
+    expect(slotB.system).toBe(sysB);
+    expect(slotA.system).not.toBe(slotB.system);
+
+    // Re-entering slotA hits its cached field system with zero rebuild
+    const prevA2 = swapFieldCache(slotA);
+    expect(ensureFields(400, { FIELD_GRID_DIM: 12, WALLS_PRESET: 1 })).toBe(sysA);
+    commitFieldCache(slotA, prevA2);
+  });
+
+  it('preserves 5th-word pentaFlags across shard creation, snapshots, and copyShardToWorld', () => {
+    const src = makeSource(4);
+    if (src.laws.pentaFlags) src.laws.pentaFlags[0] = 0b101;
+    const mx = createMultiplex(null);
+    startMultiplex(mx, src, { ...MULTIPLEX_DEFAULTS, cols: 1, rows: 1, variation: 0 }, null);
+    expect(mx.shards[0].laws.pentaFlags[0]).toBe(0b101);
+
+    const snap = snapshotShard(mx.shards[0]);
+    expect(snap.laws.pentaFlags).toBe(0b101);
+    mx.shards[0].laws.pentaFlags[0] = 0;
+    restoreShard(mx.shards[0], snap);
+    expect(mx.shards[0].laws.pentaFlags[0]).toBe(0b101);
+
+    const target = makeSource(1);
+    copyShardToWorld(mx.shards[0], { view: target.view, dna: target.dna, laws: target.laws });
+    expect(target.laws.pentaFlags[0]).toBe(0b101);
+    stopMultiplex(mx);
+  });
+});
+
+describe('Multiplex Presets & 50-sim (5×10) Smooth Stability', () => {
+  it('provides varied presets including 5×10 Smooth Swarm (50 sims, 1% pop, all aspects varied)', () => {
+    expect(MULTIPLEX_PRESETS.length).toBeGreaterThanOrEqual(5);
+    const swarm = getMultiplexPreset('5x10-smooth-swarm');
+    expect(swarm).toBeTruthy();
+    expect(swarm.config.cols).toBe(5);
+    expect(swarm.config.rows).toBe(10);
+    expect(swarm.config.cols * swarm.config.rows).toBe(50);
+    expect(swarm.config.populationScale).toBe(0.01);
+    expect(swarm.config.randomizeLaws).toBe(true);
+    expect(swarm.config.randomizeDNA).toBe(true);
+    expect(swarm.config.randomizePopulation).toBe(true);
+    expect(swarm.config.randomizeParams).toBe(true);
+    expect(swarm.config.variation).toBeGreaterThan(0);
+    expect(swarm.config.shardMaxInteractions).toBe(64);
+    expect(swarm.config.renderQuality).toBe('eco');
+
+    const resolved = resolveMultiplexPresetConfig('5x10-smooth-swarm', MULTIPLEX_DEFAULTS);
+    expect(resolved.cols).toBe(5);
+    expect(resolved.rows).toBe(10);
+    expect(resolved.fitnessWeights).toEqual(MULTIPLEX_DEFAULTS.fitnessWeights);
+    expect(resolved.fitnessModes).toEqual(MULTIPLEX_DEFAULTS.fitnessModes);
+  });
+
+  it('launches and steps 5×10 Smooth Swarm with varied shards and bounded solver knobs', () => {
+    const baseParams = createWorldParams();
+    runtimeConfig.worldParams = baseParams;
+    const cfg = resolveMultiplexPresetConfig('5x10-smooth-swarm', MULTIPLEX_DEFAULTS);
+    const mx = createMultiplex(null);
+    startMultiplex(mx, makeSource(4), { ...cfg, seed: 2026 }, null);
+
+    expect(mx.shards).toHaveLength(50);
+    expect(mx.worldSize).toBe(computeShardWorldSize(WORLD_SIZE, 0.01));
+
+    const uniqueLawMasks = new Set();
+    const uniqueDnaSignatures = new Set();
+    const uniqueParamSamples = new Set();
+    for (const shard of mx.shards) {
+      expect(shard.worldParams.MAX_INTERACTIONS).toBe(64);
+      expect(shard.worldParams.NEIGHBOR_BUF).toBeLessThanOrEqual(128);
+      for (const k of NON_VARIED_PARAM_KEYS) {
+        if (k !== 'MAX_INTERACTIONS' && k !== 'NEIGHBOR_BUF') {
+          expect(shard.worldParams[k]).toBe(baseParams[k]);
+        }
+      }
+      uniqueLawMasks.add(
+        `${shard.laws.lowFlags[0]}:${shard.laws.highFlags[0]}:${shard.laws.extFlags[0]}`,
+      );
+      uniqueDnaSignatures.add(Array.from(shard.dna.subarray(0, 42)).join(':'));
+      uniqueParamSamples.add(Object.values(shard.worldParams).join(':'));
+    }
+    expect(uniqueLawMasks.size).toBeGreaterThan(25);
+    expect(uniqueDnaSignatures.size).toBeGreaterThan(40);
+    expect(uniqueParamSamples.size).toBeGreaterThan(40);
+
+    stepMultiplex(mx, 0.25, 1, WORLD_SIZE);
+    expect(mx.shardingStats.mode).toBe('batched');
+    expect(mx.shardingStats.stepped).toBeGreaterThan(0);
+    expect(mx.shardingStats.stepped).toBeLessThanOrEqual(cfg.shardSliceSize);
+    expect(runtimeConfig.worldParams).toBe(baseParams);
+
+    stopMultiplex(mx);
+    runtimeConfig.worldParams = baseParams;
+  });
+
+  it('skips batched physics on overrun cooldown frames only when shardBudgetMs > 0', () => {
+    const mx = createMultiplex(null);
+    startMultiplex(mx, makeSource(4), {
+      ...MULTIPLEX_DEFAULTS,
+      cols: 5,
+      rows: 5,
+      shardMode: 'batched',
+      shardSliceSize: 5,
+      shardBudgetMs: 8,
+      variation: 0,
+    }, null);
+    mx._cooldownFrames = 2;
+    stepMultiplex(mx, 0.25, 1, WORLD_SIZE);
+    expect(mx.shardingStats.stepped).toBe(0);
+    expect(mx._cooldownFrames).toBe(1);
+
+    stepMultiplex(mx, 0.25, 1, WORLD_SIZE);
+    expect(mx.shardingStats.stepped).toBe(0);
+    expect(mx._cooldownFrames).toBe(0);
+
+    stepMultiplex(mx, 0.25, 1, WORLD_SIZE);
+    expect(mx.shardingStats.stepped).toBeGreaterThan(0);
+    stopMultiplex(mx);
+  });
+});
+
+

@@ -20,7 +20,7 @@ function nanGuard(v) {
   return Number.isFinite(v) ? v : 0;
 }
 
-function applySuperposition(view, iBase, k, prng) {
+function applySuperposition(view, iBase, k, prng, out) {
   // Superposition (v4.6.29): a spread of 4 basis amplitudes over candidate
   // velocities (stay, +perp, −perp, boost). Phases rotate each tick; a
   // collapse event picks one basis with probability |a|² (Born rule), then
@@ -41,52 +41,48 @@ function applySuperposition(view, iBase, k, prng) {
   const phase = (view[iBase + S.SUPER_PHASE] || 0) + 0.05 * k;
   view[iBase + S.SUPER_PHASE] = phase;
 
-  const vx = nanGuard(view[iBase + S.VEL_X]);
-  const vy = nanGuard(view[iBase + S.VEL_Y]);
-  const vz = nanGuard(view[iBase + S.VEL_Z]);
-  const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
-  let px = 1, py = 0, pz = 0;
-  if (speed > 0.01) { px = -vy / speed; py = vx / speed; pz = 0; }
-  const offsets = [
-    { x: 0, y: 0, z: 0 },
-    { x: px * 0.3, y: py * 0.3, z: pz * 0.3 },
-    { x: -px * 0.3, y: -py * 0.3, z: -pz * 0.3 },
-    { x: vx * 0.15, y: vy * 0.15, z: vz * 0.15 },
-  ];
-
   if (prng() < 0.02 * k) {
     // Born-rule collapse: sample basis b with p_b = |a_b|² / Σ|a|² (L2
     // normalisation), then collapse to the measured eigenstate plus a tiny
     // symmetric re-spread so interference can rebuild.
-    const amps = [a1, a2, a3, a4];
-    let norm2 = 0;
-    for (let b = 0; b < 4; b++) norm2 += amps[b] * amps[b];
+    const w1 = a1 * a1, w2 = a2 * a2, w3 = a3 * a3, w4 = a4 * a4;
+    const norm2 = w1 + w2 + w3 + w4;
     if (norm2 > 1e-12) {
       const r = prng() * norm2;
-      let acc = 0, basis = 0;
-      for (let b = 0; b < 4; b++) {
-        acc += amps[b] * amps[b];
-        if (r <= acc) { basis = b; break; }
-      }
-      const o = offsets[basis];
+      const basis = r <= w1 ? 0 : r <= w1 + w2 ? 1 : r <= w1 + w2 + w3 ? 2 : 3;
       const eps = 0.05;
       view[iBase + S.SUPER_AMP_1] = basis === 0 ? 1 - 3 * eps : eps;
       view[iBase + S.SUPER_AMP_2] = basis === 1 ? 1 - 3 * eps : eps;
       view[iBase + S.SUPER_AMP_3] = basis === 2 ? 1 - 3 * eps : eps;
       view[iBase + S.SUPER_AMP_4] = basis === 3 ? 1 - 3 * eps : eps;
-      return {
-        ax: clamp(nanGuard(o.x * k), -FORCE_LIMIT, FORCE_LIMIT),
-        ay: clamp(nanGuard(o.y * k), -FORCE_LIMIT, FORCE_LIMIT),
-        az: clamp(nanGuard(o.z * k), -FORCE_LIMIT, FORCE_LIMIT),
-      };
+
+      let ox = 0, oy = 0, oz = 0;
+      if (basis !== 0) {
+        const vx = nanGuard(view[iBase + S.VEL_X]);
+        const vy = nanGuard(view[iBase + S.VEL_Y]);
+        const vz = nanGuard(view[iBase + S.VEL_Z]);
+        if (basis === 3) {
+          ox = vx * 0.15; oy = vy * 0.15; oz = vz * 0.15;
+        } else {
+          const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
+          let px = 1, py = 0;
+          if (speed > 0.01) { px = -vy / speed; py = vx / speed; }
+          const sign = basis === 1 ? 0.3 : -0.3;
+          ox = px * sign; oy = py * sign;
+        }
+      }
+      const ax = clamp(nanGuard(ox * k), -FORCE_LIMIT, FORCE_LIMIT);
+      const ay = clamp(nanGuard(oy * k), -FORCE_LIMIT, FORCE_LIMIT);
+      const az = clamp(nanGuard(oz * k), -FORCE_LIMIT, FORCE_LIMIT);
+      if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+      return { ax, ay, az };
     }
   }
   // No collapse: gentle interference drift from the rotating phase.
-  return {
-    ax: clamp(nanGuard(Math.sin(phase) * 0.05 * k), -FORCE_LIMIT, FORCE_LIMIT),
-    ay: clamp(nanGuard(Math.cos(phase) * 0.05 * k), -FORCE_LIMIT, FORCE_LIMIT),
-    az: 0,
-  };
+  const ax = clamp(nanGuard(Math.sin(phase) * 0.05 * k), -FORCE_LIMIT, FORCE_LIMIT);
+  const ay = clamp(nanGuard(Math.cos(phase) * 0.05 * k), -FORCE_LIMIT, FORCE_LIMIT);
+  if (out) { out.ax = ax; out.ay = ay; out.az = 0; return out; }
+  return { ax, ay, az: 0 };
 }
 
 function applyTunneling(view, iBase, k, prng) {
@@ -99,19 +95,19 @@ function applyTunneling(view, iBase, k, prng) {
   return null;
 }
 
-function applyDecoherence(view, iBase, k) {
+function applyDecoherence(view, iBase, k, out) {
   const vx = nanGuard(view[iBase + S.VEL_X]);
   const vy = nanGuard(view[iBase + S.VEL_Y]);
   const vz = nanGuard(view[iBase + S.VEL_Z]);
   view[iBase + S.SIGNAL] = clamp(nanGuard(view[iBase + S.SIGNAL]) + 0.001 * k, 0, SIGNAL_MAX);
-  return {
-    ax: clamp(-vx * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT),
-    ay: clamp(-vy * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT),
-    az: clamp(-vz * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT),
-  };
+  const ax = clamp(-vx * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  const ay = clamp(-vy * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  const az = clamp(-vz * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
-function applyWaveParticle(view, iBase, k) {
+function applyWaveParticle(view, iBase, k, out) {
   // Duality is measurement-gated (v4.6.29), not speed-gated: an unmeasured
   // particle spreads as a wave (de Broglie, λ ∝ 1/p); once measured
   // (collision or OBSERVER neighbour, tracked in WAVE_MEASURED) it behaves
@@ -124,35 +120,33 @@ function applyWaveParticle(view, iBase, k) {
   const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
   if (measured > 0.1) {
     // Particle mode: localised, ballistic — accelerate along velocity.
-    return {
-      ax: clamp(vx * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT),
-      ay: clamp(vy * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT),
-      az: clamp(vz * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT),
-    };
+    const ax = clamp(vx * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT);
+    const ay = clamp(vy * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT);
+    const az = clamp(vz * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT);
+    if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+    return { ax, ay, az };
   }
   // Wave mode: de Broglie spread — perpendicular drift, stronger at low
   // momentum (λ ∝ 1/p). PLANCK sets the quantum scale via synergy.
   if (speed < 0.01) {
     const phase = view[iBase + S.PHASE_1] || 0;
-    return {
-      ax: clamp(Math.sin(phase) * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT),
-      ay: clamp(Math.cos(phase) * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT),
-      az: 0,
-    };
+    const ax = clamp(Math.sin(phase) * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT);
+    const ay = clamp(Math.cos(phase) * 0.01 * k, -FORCE_LIMIT, FORCE_LIMIT);
+    if (out) { out.ax = ax; out.ay = ay; out.az = 0; return out; }
+    return { ax, ay, az: 0 };
   }
   const inv = Math.min(2, 1 / speed);
   const perpX = -vy / speed;
   const perpY = vx / speed;
   const phase = view[iBase + S.PHASE_1] || 0;
   const amp = inv * 0.02 * k * (0.5 + 0.5 * Math.sin(phase));
-  return {
-    ax: clamp(nanGuard(perpX * amp), -FORCE_LIMIT, FORCE_LIMIT),
-    ay: clamp(nanGuard(perpY * amp), -FORCE_LIMIT, FORCE_LIMIT),
-    az: 0,
-  };
+  const ax = clamp(nanGuard(perpX * amp), -FORCE_LIMIT, FORCE_LIMIT);
+  const ay = clamp(nanGuard(perpY * amp), -FORCE_LIMIT, FORCE_LIMIT);
+  if (out) { out.ax = ax; out.ay = ay; out.az = 0; return out; }
+  return { ax, ay, az: 0 };
 }
 
-function applyUncertainty(view, iBase, k, prng) {
+function applyUncertainty(view, iBase, k, prng, out) {
   const vx = nanGuard(view[iBase + S.VEL_X]);
   const vy = nanGuard(view[iBase + S.VEL_Y]);
   const vz = nanGuard(view[iBase + S.VEL_Z]);
@@ -166,11 +160,11 @@ function applyUncertainty(view, iBase, k, prng) {
     view[iBase + S.POS_Z] = clamp(nanGuard(view[iBase + S.POS_Z]) + (prng() - 0.5) * 0.02 * k, 0, BOUND_MAX);
     return null;
   }
-  return {
-    ax: clamp((prng() - 0.5) * 0.05 * k, -FORCE_LIMIT, FORCE_LIMIT),
-    ay: clamp((prng() - 0.5) * 0.05 * k, -FORCE_LIMIT, FORCE_LIMIT),
-    az: clamp((prng() - 0.5) * 0.05 * k, -FORCE_LIMIT, FORCE_LIMIT),
-  };
+  const ax = clamp((prng() - 0.5) * 0.05 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  const ay = clamp((prng() - 0.5) * 0.05 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  const az = clamp((prng() - 0.5) * 0.05 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 function applyTeleport(view, iBase, k, prng) {
@@ -178,11 +172,16 @@ function applyTeleport(view, iBase, k, prng) {
   // entangled partner through a classical channel; the sender collapses — no
   // clone remains, and nothing moves through space. Requires ENTANGLE_ID.
   const partnerIdx = view[iBase + S.ENTANGLE_ID];
-  if (partnerIdx < 0) return null;
+  if (!Number.isInteger(partnerIdx) || partnerIdx < 0) return null;
+  const jBase = partnerIdx * PARTICLE_STRIDE;
+  if (jBase + PARTICLE_STRIDE > view.length) {
+    view[iBase + S.ENTANGLE_ID] = -1;
+    view[iBase + S.ENTANGLE_PHASE] = 0;
+    return null;
+  }
   if (prng() >= 0.002 * k) return null;
   const energy = view[iBase + S.ENERGY] || 0;
   if (energy < 10) return null;
-  const jBase = partnerIdx * PARTICLE_STRIDE;
   if (view[jBase + S.DEAD] >= 0.5 || (view[jBase + S.MASS] || 0) <= 0) {
     view[iBase + S.ENTANGLE_ID] = -1;
     view[iBase + S.ENTANGLE_PHASE] = 0;
@@ -235,7 +234,7 @@ function applyPlanck(view, iBase, k) {
   return null;
 }
 
-function applyCoherence(view, iBase, jBase, k) {
+function applyCoherence(view, iBase, jBase, k, out) {
   const vIx = nanGuard(view[iBase + S.VEL_X]);
   const vIy = nanGuard(view[iBase + S.VEL_Y]);
   const vIz = nanGuard(view[iBase + S.VEL_Z]);
@@ -247,43 +246,43 @@ function applyCoherence(view, iBase, jBase, k) {
   const ddz = vIz - vJz;
   const diff = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
   if (diff < 1) {
-    return {
-      ax: clamp((vJx - vIx) * 0.02 * k, -FORCE_LIMIT, FORCE_LIMIT),
-      ay: clamp((vJy - vIy) * 0.02 * k, -FORCE_LIMIT, FORCE_LIMIT),
-      az: clamp((vJz - vIz) * 0.02 * k, -FORCE_LIMIT, FORCE_LIMIT),
-    };
+    const ax = clamp((vJx - vIx) * 0.02 * k, -FORCE_LIMIT, FORCE_LIMIT);
+    const ay = clamp((vJy - vIy) * 0.02 * k, -FORCE_LIMIT, FORCE_LIMIT);
+    const az = clamp((vJz - vIz) * 0.02 * k, -FORCE_LIMIT, FORCE_LIMIT);
+    if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+    return { ax, ay, az };
   }
   return null;
 }
 
-function applyBosonic(view, iBase, jBase, dx, dy, dz, dist, k) {
+function applyBosonic(view, iBase, jBase, dx, dy, dz, dist, k, out) {
   if (dist < 3) {
     const scale = (3 - dist) * k;
     const invDist = 1 / dist;
-    return {
-      ax: clamp(dx * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT),
-      ay: clamp(dy * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT),
-      az: clamp(dz * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT),
-    };
+    const ax = clamp(dx * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT);
+    const ay = clamp(dy * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT);
+    const az = clamp(dz * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT);
+    if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+    return { ax, ay, az };
   }
   return null;
 }
 
-function applyFermionic(view, iBase, jBase, dx, dy, dz, dist, k) {
+function applyFermionic(view, iBase, jBase, dx, dy, dz, dist, k, out) {
   const rSum = nanGuard(view[iBase + S.RADIUS]) + nanGuard(view[jBase + S.RADIUS]);
   if (dist < rSum) {
     const scale = (1 - dist / rSum) * k * 5;
     const invDist = 1 / dist;
-    return {
-      ax: clamp(-dx * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT),
-      ay: clamp(-dy * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT),
-      az: clamp(-dz * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT),
-    };
+    const ax = clamp(-dx * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT);
+    const ay = clamp(-dy * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT);
+    const az = clamp(-dz * invDist * scale, -FORCE_LIMIT, FORCE_LIMIT);
+    if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+    return { ax, ay, az };
   }
   return null;
 }
 
-function applySpin(view, iBase, k, prng) {
+function applySpin(view, iBase, k, prng, out) {
   const vx = nanGuard(view[iBase + S.VEL_X]);
   const vy = nanGuard(view[iBase + S.VEL_Y]);
   const vz = nanGuard(view[iBase + S.VEL_Z]);
@@ -291,17 +290,16 @@ function applySpin(view, iBase, k, prng) {
   const sign = Math.floor(iBase / PARTICLE_STRIDE) % 2 === 0 ? 1 : -1;
   const amp = 0.1 * k * sign;
   if (speed > 0.1) {
-    return {
-      ax: clamp((-vy / speed) * amp, -FORCE_LIMIT, FORCE_LIMIT),
-      ay: clamp((vx / speed) * amp, -FORCE_LIMIT, FORCE_LIMIT),
-      az: 0,
-    };
+    const ax = clamp((-vy / speed) * amp, -FORCE_LIMIT, FORCE_LIMIT);
+    const ay = clamp((vx / speed) * amp, -FORCE_LIMIT, FORCE_LIMIT);
+    if (out) { out.ax = ax; out.ay = ay; out.az = 0; return out; }
+    return { ax, ay, az: 0 };
   }
-  return {
-    ax: clamp((prng() - 0.5) * 2 * amp, -FORCE_LIMIT, FORCE_LIMIT),
-    ay: clamp((prng() - 0.5) * 2 * amp, -FORCE_LIMIT, FORCE_LIMIT),
-    az: clamp((prng() - 0.5) * 2 * amp, -FORCE_LIMIT, FORCE_LIMIT),
-  };
+  const ax = clamp((prng() - 0.5) * 2 * amp, -FORCE_LIMIT, FORCE_LIMIT);
+  const ay = clamp((prng() - 0.5) * 2 * amp, -FORCE_LIMIT, FORCE_LIMIT);
+  const az = clamp((prng() - 0.5) * 2 * amp, -FORCE_LIMIT, FORCE_LIMIT);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 function applySpectral(view, iBase, k) {
@@ -321,12 +319,12 @@ function applyWavefunction(view, iBase, k) {
   return null;
 }
 
-function applyHyperplane(view, iBase, k) {
-  return {
-    ax: clamp(0.001 * k, -FORCE_LIMIT, FORCE_LIMIT),
-    ay: clamp(0.0005 * k, -FORCE_LIMIT, FORCE_LIMIT),
-    az: clamp(0.0002 * k, -FORCE_LIMIT, FORCE_LIMIT),
-  };
+function applyHyperplane(view, iBase, k, out) {
+  const ax = clamp(0.001 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  const ay = clamp(0.0005 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  const az = clamp(0.0002 * k, -FORCE_LIMIT, FORCE_LIMIT);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 function applyAntimatter(view, iBase, jBase, k) {

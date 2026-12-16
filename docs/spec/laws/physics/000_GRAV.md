@@ -8,7 +8,7 @@
 | Category | physics |
 | Color | RED |
 | Status | wired |
-| Solver gate references | 6 |
+| Solver gate references | 2 |
 | Help source | LAW_HELP_DB |
 
 ## Parameters
@@ -26,13 +26,13 @@
 
 ## Implementation evidence
 
-[src/physics/laws.js](../../../../src/physics/laws.js)
+[src/physics/laws.js](src/physics/laws.js), [src/physics/solver.js](src/physics/solver.js), [src/physics/synergy.js](src/physics/synergy.js)
 
 ## Verification evidence
 
-- Tests: [tests/audit/batch_01.test.js](../../../../tests/audit/batch_01.test.js), [tests/audit/params_batch_03.test.js](../../../../tests/audit/params_batch_03.test.js), [tests/audit/params_batch_07.test.js](../../../../tests/audit/params_batch_07.test.js), [tests/audit/params_batch_08.test.js](../../../../tests/audit/params_batch_08.test.js), [tests/audit/params_batch_09.test.js](../../../../tests/audit/params_batch_09.test.js), [tests/audit/params_batch_10.test.js](../../../../tests/audit/params_batch_10.test.js), [tests/run.mjs](../../../../tests/run.mjs), [tests/unit/computeEngines.test.js](../../../../tests/unit/computeEngines.test.js), [tests/unit/lawGating.test.js](../../../../tests/unit/lawGating.test.js), [tests/unit/multiplex.test.js](../../../../tests/unit/multiplex.test.js), [tests/unit/octree.test.js](../../../../tests/unit/octree.test.js), [tests/unit/physics.test.js](../../../../tests/unit/physics.test.js), [tests/unit/synergyCache.test.js](../../../../tests/unit/synergyCache.test.js), [tests/unit/worldSave.test.js](../../../../tests/unit/worldSave.test.js)
-- Audits: [docs/audit/laws/a3/stage-1/00_GRAV.md](../../../audit/laws/a3/stage-1/00_GRAV.md), [docs/audit/laws/a3/stage-2/00_GRAV.md](../../../audit/laws/a3/stage-2/00_GRAV.md), [docs/audit/laws/a3/stage-3/00_GRAV.md](../../../audit/laws/a3/stage-3/00_GRAV.md)
+- Tests: [tests/audit/batch_01.test.js](tests/audit/batch_01.test.js), [tests/audit/params_batch_03.test.js](tests/audit/params_batch_03.test.js), [tests/audit/params_batch_07.test.js](tests/audit/params_batch_07.test.js), [tests/audit/params_batch_08.test.js](tests/audit/params_batch_08.test.js), [tests/audit/params_batch_09.test.js](tests/audit/params_batch_09.test.js), [tests/audit/params_batch_10.test.js](tests/audit/params_batch_10.test.js), [tests/unit/computeEngines.test.js](tests/unit/computeEngines.test.js), [tests/unit/lawGating.test.js](tests/unit/lawGating.test.js), [tests/unit/multiplex.test.js](tests/unit/multiplex.test.js), [tests/unit/octree.test.js](tests/unit/octree.test.js), [tests/unit/physics.test.js](tests/unit/physics.test.js), [tests/unit/synergyCache.test.js](tests/unit/synergyCache.test.js), [tests/unit/worldSave.test.js](tests/unit/worldSave.test.js)
+- Audits: [docs/audit/laws/a3/all_category_docs.md](docs/audit/laws/a3/all_category_docs.md), [docs/audit/laws/a3/all_stage_1.md](docs/audit/laws/a3/all_stage_1.md), [docs/audit/laws/a3/all_stage_2.md](docs/audit/laws/a3/all_stage_2.md), [docs/audit/laws/a3/all_stage_3.md](docs/audit/laws/a3/all_stage_3.md), [docs/audit/laws/a3/audit_progress.md](docs/audit/laws/a3/audit_progress.md), [docs/audit/laws/a3/mega_law_audit_ensemble.md](docs/audit/laws/a3/mega_law_audit_ensemble.md), [docs/audit/laws/a3/physics.md](docs/audit/laws/a3/physics.md), [docs/audit/laws/a3/stage-1/00_GRAV.md](docs/audit/laws/a3/stage-1/00_GRAV.md), [docs/audit/laws/a3/stage-2/00_GRAV.md](docs/audit/laws/a3/stage-2/00_GRAV.md), [docs/audit/laws/a3/stage-3/00_GRAV.md](docs/audit/laws/a3/stage-3/00_GRAV.md)
 
 ## Interpretation boundary
 
-This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/lawgroups/SPEC.md](../../../../src/physics/lawgroups/SPEC.md).
+This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/solver.js](src/physics/solver.js) and [SPEC.md](SPEC.md).

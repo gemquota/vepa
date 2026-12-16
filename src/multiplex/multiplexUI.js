@@ -28,8 +28,14 @@ import {
   openMultiplexHelp,
   closeMultiplexHelp,
 } from './multiplexHelp.js';
+import {
+  MULTIPLEX_PRESETS,
+  getMultiplexPreset,
+  resolveMultiplexPresetConfig,
+} from './multiplexPresets.js';
 
 const MODAL_ID = 'chaos-modal';
+const PRESET_MENU_ID = 'mpx-preset-menu';
 const OVERLAY_ID = 'multiplex-overlay';
 const GRID_ID = 'multiplex-grid';
 const DRAWER_ID = 'multiplex-drawer';
@@ -175,12 +181,99 @@ export function createMultiplexController(bus, getSource, applyShard) {
     // Reopen the full setup screen mid-run — every multiplex control lives there.
     drawer.querySelector('#mpx-settings').addEventListener('click', openModal);
 
-    // Initial setup screen (long-press the Chaos button) — every multiplex
-    // setting lives here so the run is fully configured up front.
+    // Initial setup screen (short-click ⚛️ or long-press ☢️) + long-press preset picker.
     buildModal();
+    buildPresetMenu();
 
     // Long-press tooltips on every [data-mpx-help] control + the ? guide.
     initMultiplexHelp(document.body);
+  }
+
+  function formatPresetSpecs(preset) {
+    const c = preset.config || {};
+    const specs = [
+      `${Math.round((c.populationScale ?? MULTIPLEX_DEFAULTS.populationScale) * 100)}% POP`,
+      (c.deriveMode || 'clone').toUpperCase(),
+      `${Math.round((c.variation ?? 0.5) * 100)}% VAR`,
+    ];
+    if (c.shardMaxInteractions > 0) specs.push(`${c.shardMaxInteractions} INT`);
+    if (c.autoIterate) specs.push('AUTO-ITER');
+    return specs;
+  }
+
+  function buildPresetMenu() {
+    if (document.getElementById(PRESET_MENU_ID)) return;
+    const menu = document.createElement('div');
+    menu.id = PRESET_MENU_ID;
+    const cardsHtml = MULTIPLEX_PRESETS.map((preset) => {
+      const featured = preset.highlight ? ' featured' : '';
+      const specs = formatPresetSpecs(preset)
+        .map((s) => `<span class="mpx-preset-spec">${s}</span>`)
+        .join('');
+      return `
+        <div class="mpx-preset-card${featured}" data-preset-id="${preset.id}" role="button" tabindex="0">
+          <div class="mpx-preset-card-head">
+            <span class="mpx-preset-name">${preset.name}</span>
+            <span class="mpx-preset-badge">${preset.badge}</span>
+            <button class="mpx-preset-edit" data-preset-id="${preset.id}" type="button" title="Customize preset in setup">⚙</button>
+          </div>
+          <div class="mpx-preset-tagline">${preset.tagline}</div>
+          <div class="mpx-preset-specs">${specs}</div>
+        </div>`;
+    }).join('');
+
+    menu.innerHTML = `
+      <div class="mpx-preset-panel">
+        <div class="mpx-preset-head">
+          <div>
+            <div class="mpx-preset-title">MULTIPLEX PRESETS</div>
+            <div class="mpx-preset-sub">Tap a preset to launch immediately, or ⚙ to customize first.</div>
+          </div>
+          <button id="mpx-preset-close" class="mpx-btn mpx-icon" type="button" title="Close presets">✕</button>
+        </div>
+        <div class="mpx-preset-list">${cardsHtml}</div>
+        <div class="mpx-preset-footer">
+          <button id="mpx-preset-full-setup" class="mpx-btn mpx-action" type="button">⚙ FULL SETUP</button>
+          <button id="mpx-preset-cancel" class="mpx-btn mpx-action mpx-danger" type="button">CLOSE</button>
+        </div>
+      </div>`;
+    document.body.appendChild(menu);
+
+    menu.addEventListener('click', (e) => {
+      if (e.target === menu) closePresetMenu();
+    });
+    menu.querySelector('#mpx-preset-close').addEventListener('click', closePresetMenu);
+    menu.querySelector('#mpx-preset-cancel').addEventListener('click', closePresetMenu);
+    menu.querySelector('#mpx-preset-full-setup').addEventListener('click', () => {
+      closePresetMenu();
+      openModal();
+    });
+
+    menu.querySelectorAll('.mpx-preset-edit').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const preset = getMultiplexPreset(btn.dataset.presetId);
+        closePresetMenu();
+        openModal(preset ? resolveMultiplexPresetConfig(preset, MULTIPLEX_DEFAULTS) : undefined);
+      });
+    });
+
+    menu.querySelectorAll('.mpx-preset-card').forEach((card) => {
+      const launch = () => {
+        const preset = getMultiplexPreset(card.dataset.presetId);
+        if (!preset) return;
+        const cfg = resolveMultiplexPresetConfig(preset, MULTIPLEX_DEFAULTS);
+        closePresetMenu();
+        begin(cfg);
+      };
+      card.addEventListener('click', launch);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          launch();
+        }
+      });
+    });
   }
 
   // ── Initial setup screen ──
@@ -188,6 +281,9 @@ export function createMultiplexController(bus, getSource, applyShard) {
   function buildModal() {
     const modal = document.createElement('div');
     modal.id = MODAL_ID;
+    const modalPresetButtons = MULTIPLEX_PRESETS.map((p) => (
+      `<button class="mpx-modal-preset-btn${p.highlight ? ' featured' : ''}" data-preset-id="${p.id}" type="button" title="${p.tagline}">${p.shortLabel}</button>`
+    )).join('');
     modal.innerHTML = `
       <div class="chaos-modal-panel">
         <div class="chaos-modal-title-row">
@@ -196,12 +292,26 @@ export function createMultiplexController(bus, getSource, applyShard) {
         </div>
         <p class="chaos-modal-sub">Guided evolution — X×Y concurrent futures, one shared camera.</p>
 
+        <div class="chaos-modal-section" data-mpx-help="presets">
+          <div class="chaos-modal-label" data-mpx-help="presets">PRESETS</div>
+          <div class="mpx-modal-presets">${modalPresetButtons}</div>
+        </div>
+
         <div class="chaos-modal-section">
           <div class="chaos-modal-label" data-mpx-help="grid">GRID</div>
           <div class="chaos-grid-row" data-mpx-help="grid">
-            <label>Columns <input id="mpx-cols" type="number" min="1" max="4" value="2"></label>
-            <label>Rows <input id="mpx-rows" type="number" min="1" max="4" value="2"></label>
-            <span class="chaos-grid-count" id="mpx-shard-count">4 SIMS</span>
+            <label>Columns <input id="mpx-cols" type="number" min="1" max="32" value="${MULTIPLEX_DEFAULTS.cols}"></label>
+            <label>Rows <input id="mpx-rows" type="number" min="1" max="32" value="${MULTIPLEX_DEFAULTS.rows}"></label>
+            <span class="chaos-grid-count" id="mpx-shard-count">${Math.min(MAX_SHARDS, MULTIPLEX_DEFAULTS.cols * MULTIPLEX_DEFAULTS.rows)} SIMS</span>
+          </div>
+          <div class="mpx-grid-presets" data-mpx-help="grid">
+            <button class="mpx-grid-preset" data-cols="3" data-rows="5" type="button">3×5</button>
+            <button class="mpx-grid-preset" data-cols="4" data-rows="4" type="button">4×4</button>
+            <button class="mpx-grid-preset" data-cols="5" data-rows="10" type="button">5×10</button>
+            <button class="mpx-grid-preset" data-cols="6" data-rows="6" type="button">6×6</button>
+            <button class="mpx-grid-preset" data-cols="8" data-rows="8" type="button">8×8</button>
+            <button class="mpx-grid-preset" data-cols="10" data-rows="10" type="button">10×10</button>
+            <button class="mpx-grid-preset" data-cols="16" data-rows="16" type="button">16×16</button>
           </div>
         </div>
 
@@ -251,8 +361,8 @@ export function createMultiplexController(bus, getSource, applyShard) {
           <div class="chaos-modal-label" data-mpx-help="popScale">POPULATION</div>
           <div class="mpx-set-row" data-mpx-help="popScale">
             <span class="mpx-set-label">POP SCALE</span>
-            <input id="mpx-pop-scale" type="range" min="0.25" max="1" step="0.05" value="1">
-            <span class="mpx-set-value" id="mpx-pop-scale-value">100%</span>
+            <input id="mpx-pop-scale" type="range" min="0.01" max="1" step="0.01" value="${MULTIPLEX_DEFAULTS.populationScale}">
+            <span class="mpx-set-value" id="mpx-pop-scale-value">${Math.round(MULTIPLEX_DEFAULTS.populationScale * 100)}%</span>
           </div>
           <div class="mpx-set-row" data-mpx-help="seed">
             <span class="mpx-set-label">SEED</span>
@@ -344,6 +454,30 @@ export function createMultiplexController(bus, getSource, applyShard) {
           <div class="mpx-set-row" data-mpx-help="importOnExit">
             <label class="mpx-check"><input id="mpx-import-on-exit" type="checkbox" checked><span>IMPORT ON EXIT</span></label>
           </div>
+          <div class="mpx-set-row" data-mpx-help="shardMode">
+            <span class="mpx-set-label">SHARD MODE</span>
+            <select id="mpx-shard-mode">
+              <option value="auto">AUTO (&gt;16×)</option>
+              <option value="workers">WORKERS</option>
+              <option value="batched">BATCHED</option>
+              <option value="sync">SYNC ALL</option>
+            </select>
+          </div>
+          <div class="mpx-set-row" data-mpx-help="shardSliceSize">
+            <span class="mpx-set-label">SLICE SIZE</span>
+            <input id="mpx-shard-slice" type="range" min="1" max="32" step="1" value="${MULTIPLEX_DEFAULTS.shardSliceSize}">
+            <span class="mpx-set-value" id="mpx-shard-slice-value">${MULTIPLEX_DEFAULTS.shardSliceSize}</span>
+          </div>
+          <div class="mpx-set-row" data-mpx-help="shardBudgetMs">
+            <span class="mpx-set-label">FRAME BUDGET</span>
+            <input id="mpx-shard-budget" type="range" min="0" max="32" step="2" value="${MULTIPLEX_DEFAULTS.shardBudgetMs}">
+            <span class="mpx-set-value" id="mpx-shard-budget-value">${MULTIPLEX_DEFAULTS.shardBudgetMs}ms</span>
+          </div>
+          <div class="mpx-set-row" data-mpx-help="shardMaxInteractions">
+            <span class="mpx-set-label">MAX INT/SHARD</span>
+            <input id="mpx-shard-max-int" type="range" min="0" max="500" step="8" value="${MULTIPLEX_DEFAULTS.shardMaxInteractions}">
+            <span class="mpx-set-value" id="mpx-shard-max-int-value">${MULTIPLEX_DEFAULTS.shardMaxInteractions > 0 ? MULTIPLEX_DEFAULTS.shardMaxInteractions : 'WORLD'}</span>
+          </div>
         </div>
 
         <div class="chaos-modal-section">
@@ -379,12 +513,30 @@ export function createMultiplexController(bus, getSource, applyShard) {
     const rows = modal.querySelector('#mpx-rows');
     const count = modal.querySelector('#mpx-shard-count');
     const refreshCount = () => {
-      const c = Math.max(1, Math.min(4, parseInt(cols.value, 10) || 1));
-      const r = Math.max(1, Math.min(4, parseInt(rows.value, 10) || 1));
-      count.textContent = Math.min(MAX_SHARDS, c * r) + ' SIMS';
+      const c = Math.max(1, Math.min(32, parseInt(cols.value, 10) || 1));
+      const r = Math.max(1, Math.min(32, parseInt(rows.value, 10) || 1));
+      const total = Math.min(MAX_SHARDS, c * r);
+      count.textContent = total > 16 ? `${total} SIMS · ATLAS` : `${total} SIMS`;
     };
     cols.addEventListener('input', refreshCount);
     rows.addEventListener('input', refreshCount);
+    modal.querySelectorAll('.mpx-grid-preset').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cols.value = btn.dataset.cols;
+        rows.value = btn.dataset.rows;
+        refreshCount();
+      });
+    });
+    modal.querySelectorAll('.mpx-modal-preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = getMultiplexPreset(btn.dataset.presetId);
+        if (!preset) return;
+        populateModal(resolveMultiplexPresetConfig(preset, MULTIPLEX_DEFAULTS));
+        modal.querySelectorAll('.mpx-modal-preset-btn').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+      });
+    });
 
     const wirePct = (id, valueId) => {
       const el = modal.querySelector(id);
@@ -477,6 +629,26 @@ export function createMultiplexController(bus, getSource, applyShard) {
       simSpeedValue.textContent = (parseFloat(simSpeed.value) || 1).toFixed(2) + '×';
     });
 
+    const shardSlice = modal.querySelector('#mpx-shard-slice');
+    const shardSliceValue = modal.querySelector('#mpx-shard-slice-value');
+    shardSlice.addEventListener('input', () => {
+      shardSliceValue.textContent = String(Math.max(1, Math.min(32, parseInt(shardSlice.value, 10) || 16)));
+    });
+
+    const shardBudget = modal.querySelector('#mpx-shard-budget');
+    const shardBudgetValue = modal.querySelector('#mpx-shard-budget-value');
+    shardBudget.addEventListener('input', () => {
+      const ms = Math.max(0, parseInt(shardBudget.value, 10) || 0);
+      shardBudgetValue.textContent = ms > 0 ? `${ms}ms` : 'EXACT';
+    });
+
+    const shardMaxInt = modal.querySelector('#mpx-shard-max-int');
+    const shardMaxIntValue = modal.querySelector('#mpx-shard-max-int-value');
+    shardMaxInt.addEventListener('input', () => {
+      const v = Math.max(0, parseInt(shardMaxInt.value, 10) || 0);
+      shardMaxIntValue.textContent = v > 0 ? String(v) : 'WORLD';
+    });
+
     // Fitness weights: 14 sliders + MAX/MIN mode toggles, read at start.
     const fit = { weights: { ...MULTIPLEX_DEFAULTS.fitnessWeights }, modes: { ...MULTIPLEX_DEFAULTS.fitnessModes } };
     const host = modal.querySelector('#mpx-fit-metrics');
@@ -515,8 +687,9 @@ export function createMultiplexController(bus, getSource, applyShard) {
     });
 
     modal._readConfig = () => {
-      const c = Math.max(1, Math.min(4, parseInt(cols.value, 10) || 1));
-      const r = Math.max(1, Math.min(4, parseInt(rows.value, 10) || 1));
+      const c = Math.max(1, Math.min(32, parseInt(cols.value, 10) || 1));
+      const r = Math.max(1, Math.min(32, parseInt(rows.value, 10) || 1));
+      const sb = parseInt(modal.querySelector('#mpx-shard-budget').value, 10);
       return {
         cols: c,
         rows: r,
@@ -530,7 +703,10 @@ export function createMultiplexController(bus, getSource, applyShard) {
         popVariation: parseFloat(modal.querySelector('#mpx-pop-var').value) || 1,
         paramVariation: parseFloat(modal.querySelector('#mpx-param-var').value) || 1,
         deriveMode: (modal.querySelector('input[name="mpx-derive"]:checked') || {}).value || 'clone',
-        populationScale: parseFloat(modal.querySelector('#mpx-pop-scale').value) || 1,
+        populationScale: (() => {
+          const ps = parseFloat(modal.querySelector('#mpx-pop-scale').value);
+          return Number.isFinite(ps) ? Math.max(0.01, Math.min(1, ps)) : MULTIPLEX_DEFAULTS.populationScale;
+        })(),
         seed: Math.max(0, parseInt(modal.querySelector('#mpx-seed').value, 10) || 0),
         substeps: Math.max(1, Math.min(8, parseInt(modal.querySelector('#mpx-substeps').value, 10) || 1)),
         spawnSpecies: Math.max(1, Math.min(5, parseInt(modal.querySelector('#mpx-spawn-species').value, 10) || 1)),
@@ -549,6 +725,10 @@ export function createMultiplexController(bus, getSource, applyShard) {
         historyDepth: Math.max(1, Math.min(12, parseInt(modal.querySelector('#mpx-hist-depth').value, 10) || 6)),
         renderQuality: modal.querySelector('#mpx-eco').checked ? 'eco' : 'full',
         importOnExit: modal.querySelector('#mpx-import-on-exit').checked,
+        shardMode: modal.querySelector('#mpx-shard-mode').value || 'auto',
+        shardSliceSize: Math.max(1, Math.min(32, parseInt(modal.querySelector('#mpx-shard-slice').value, 10) || 16)),
+        shardBudgetMs: Number.isFinite(sb) ? Math.max(0, Math.min(32, sb)) : MULTIPLEX_DEFAULTS.shardBudgetMs,
+        shardMaxInteractions: Math.max(0, parseInt(modal.querySelector('#mpx-shard-max-int').value, 10) || 0),
         fitnessWeights: { ...fit.weights },
         fitnessModes: { ...fit.modes },
       };
@@ -565,10 +745,11 @@ export function createMultiplexController(bus, getSource, applyShard) {
       const el = modal.querySelector(id);
       if (el) el.value = v;
     };
-    setVal('#mpx-cols', c.cols || 2);
-    setVal('#mpx-rows', c.rows || 2);
+    setVal('#mpx-cols', c.cols || MULTIPLEX_DEFAULTS.cols);
+    setVal('#mpx-rows', c.rows || MULTIPLEX_DEFAULTS.rows);
     const count = modal.querySelector('#mpx-shard-count');
-    if (count) count.textContent = Math.min(MAX_SHARDS, (c.cols || 2) * (c.rows || 2)) + ' SIMS';
+    const totalCount = Math.min(MAX_SHARDS, (c.cols || MULTIPLEX_DEFAULTS.cols) * (c.rows || MULTIPLEX_DEFAULTS.rows));
+    if (count) count.textContent = totalCount > 16 ? `${totalCount} SIMS · ATLAS` : `${totalCount} SIMS`;
     const check = (id, v) => {
       const el = modal.querySelector(id);
       if (el) el.checked = !!v;
@@ -591,7 +772,7 @@ export function createMultiplexController(bus, getSource, applyShard) {
     setPct('#mpx-param-var', '#mpx-param-var-value', c.paramVariation ?? 1);
     const derive = modal.querySelector(`input[name="mpx-derive"][value="${c.deriveMode || 'clone'}"]`);
     if (derive) derive.checked = true;
-    setPct('#mpx-pop-scale', '#mpx-pop-scale-value', c.populationScale ?? 1);
+    setPct('#mpx-pop-scale', '#mpx-pop-scale-value', c.populationScale ?? MULTIPLEX_DEFAULTS.populationScale);
     setVal('#mpx-seed', c.seed || 0);
     const sv = modal.querySelector('#mpx-seed-value');
     if (sv) sv.textContent = c.seed > 0 ? String(c.seed) : 'RANDOM';
@@ -634,6 +815,18 @@ export function createMultiplexController(bus, getSource, applyShard) {
     check('#mpx-paused', c.paused === true);
     check('#mpx-eco', c.renderQuality !== 'full');
     check('#mpx-import-on-exit', c.importOnExit !== false);
+    setVal('#mpx-shard-mode', c.shardMode || 'auto');
+    setVal('#mpx-shard-slice', c.shardSliceSize ?? MULTIPLEX_DEFAULTS.shardSliceSize);
+    const sslv = modal.querySelector('#mpx-shard-slice-value');
+    if (sslv) sslv.textContent = String(c.shardSliceSize ?? MULTIPLEX_DEFAULTS.shardSliceSize);
+    const sbvVal = c.shardBudgetMs ?? MULTIPLEX_DEFAULTS.shardBudgetMs;
+    setVal('#mpx-shard-budget', sbvVal);
+    const sbv = modal.querySelector('#mpx-shard-budget-value');
+    if (sbv) sbv.textContent = sbvVal > 0 ? `${sbvVal}ms` : 'EXACT';
+    const smiVal = c.shardMaxInteractions ?? MULTIPLEX_DEFAULTS.shardMaxInteractions;
+    setVal('#mpx-shard-max-int', smiVal);
+    const smiv = modal.querySelector('#mpx-shard-max-int-value');
+    if (smiv) smiv.textContent = smiVal > 0 ? String(smiVal) : 'WORLD';
     if (modal._fit) {
       const weights = c.fitnessWeights || MULTIPLEX_DEFAULTS.fitnessWeights;
       const modes = c.fitnessModes || MULTIPLEX_DEFAULTS.fitnessModes;
@@ -645,10 +838,11 @@ export function createMultiplexController(bus, getSource, applyShard) {
 
   // ── Public actions ──
 
-  function openModal() {
+  function openModal(initialConfig) {
     ensureDom();
     hideTooltip();
-    populateModal(mx.active ? mx.config : (lastConfig || MULTIPLEX_DEFAULTS));
+    closePresetMenu();
+    populateModal(initialConfig || (mx.active ? mx.config : (lastConfig || MULTIPLEX_DEFAULTS)));
     document.getElementById(MODAL_ID).classList.add('open');
   }
 
@@ -656,6 +850,20 @@ export function createMultiplexController(bus, getSource, applyShard) {
     hideTooltip();
     const modal = document.getElementById(MODAL_ID);
     if (modal) modal.classList.remove('open');
+  }
+
+  function openPresetMenu() {
+    ensureDom();
+    hideTooltip();
+    closeModal();
+    const menu = document.getElementById(PRESET_MENU_ID);
+    if (menu) menu.classList.add('open');
+  }
+
+  function closePresetMenu() {
+    hideTooltip();
+    const menu = document.getElementById(PRESET_MENU_ID);
+    if (menu) menu.classList.remove('open');
   }
 
   function begin(config) {
@@ -707,11 +915,24 @@ export function createMultiplexController(bus, getSource, applyShard) {
     const chips = metricsDrawer.querySelector('#mpx-metrics-chips');
     const stats = metricsDrawer.querySelector('#mpx-metrics-stats');
     const report = getFitnessReport(mx);
+    const total = report.perShard.length;
+    const pad = total >= 100 ? 3 : 2;
     if (chips) {
-      chips.innerHTML = report.perShard.map((e) => {
+      let shown = report.perShard;
+      let omitted = 0;
+      if (total > 24) {
+        const sorted = report.perShard.slice().sort((a, b) => b.fitness - a.fitness);
+        shown = sorted.slice(0, 24);
+        if (!shown.some((e) => e.id === mx.selected)) {
+          const selEntry = report.perShard.find((e) => e.id === mx.selected);
+          if (selEntry) shown[shown.length - 1] = selEntry;
+        }
+        omitted = Math.max(0, total - shown.length);
+      }
+      chips.innerHTML = shown.map((e) => {
         const sel = e.id === mx.selected ? ' selected' : '';
-        return `<button class="mpx-metric-chip${sel}" data-shard="${e.id}" type="button">S${String(e.id + 1).padStart(2, '0')} ${e.fitness.toFixed(2)}</button>`;
-      }).join('');
+        return `<button class="mpx-metric-chip${sel}" data-shard="${e.id}" type="button">S${String(e.id + 1).padStart(pad, '0')} ${e.fitness.toFixed(2)}</button>`;
+      }).join('') + (omitted > 0 ? `<span class="mpx-grid-more">+${omitted}</span>` : '');
       chips.querySelectorAll('.mpx-metric-chip').forEach((c) => {
         c.addEventListener('click', () => selectShard(mx, parseInt(c.dataset.shard, 10)));
       });
@@ -724,7 +945,11 @@ export function createMultiplexController(bus, getSource, applyShard) {
       const stag = mx.stagnantGenerations || 0;
       const limit = mx.config.stagnationLimit || 0;
       const stagTxt = limit > 0 ? `${stag}/${limit}` : String(stag);
-      stats.textContent = `ALIVE ${sum.alive} · CAP ${sum.populationCap} · ΔSEL ${sel ? sel.metrics.delta.toFixed(2) : '—'} · ΔAVG ${report.avgDelta.toFixed(2)} · ITER ${mx.iteration} · BEST ${best} · STAG ${stagTxt}${mx.stagnantPaused ? ' · ⏸ CONVERGED' : ''} · MS ${ms.toFixed(2)}`;
+      const sh = mx.shardingStats || {};
+      const shTxt = sh.mode === 'workers'
+        ? ` · W${sh.workers}`
+        : (sh.mode === 'batched' ? ` · B${(sh.activeBatch || 0) + 1}/${sh.batches || 1}` : '');
+      stats.textContent = `ALIVE ${sum.alive} · CAP ${sum.populationCap} · ΔSEL ${sel ? sel.metrics.delta.toFixed(2) : '—'} · ΔAVG ${report.avgDelta.toFixed(2)} · ITER ${mx.iteration} · BEST ${best} · STAG ${stagTxt}${mx.stagnantPaused ? ' · ⏸ CONVERGED' : ''}${shTxt} · MS ${ms.toFixed(2)}`;
     }
     updateHistTab();
   }
@@ -795,8 +1020,13 @@ export function createMultiplexController(bus, getSource, applyShard) {
     const gridStat = drawer.querySelector('#mpx-stat-grid');
     const selStat = drawer.querySelector('#mpx-stat-selected');
     const iterStat = drawer.querySelector('#mpx-stat-iteration');
-    if (gridStat) gridStat.textContent = `${mx.config.cols}×${mx.config.rows} · ${mx.shards.length} SIMS`;
-    if (selStat) selStat.textContent = `SELECTED S${String(mx.selected + 1).padStart(2, '0')}`;
+    const pad = mx.shards.length >= 100 ? 3 : 2;
+    const sh = mx.shardingStats || {};
+    const shBadge = sh.mode === 'workers'
+      ? ` · ATLAS W${sh.workers}`
+      : (sh.mode === 'batched' ? ` · ATLAS B${sh.batches}` : (mx.atlasMode ? ' · ATLAS' : ''));
+    if (gridStat) gridStat.textContent = `${mx.config.cols}×${mx.config.rows} · ${mx.shards.length} SIMS${shBadge}`;
+    if (selStat) selStat.textContent = `SELECTED S${String(mx.selected + 1).padStart(pad, '0')}`;
     if (iterStat) {
       const best = mx.bestFitness == null ? '—' : Number(mx.bestFitness).toFixed(2);
       const stag = mx.stagnantGenerations || 0;
@@ -818,6 +1048,8 @@ export function createMultiplexController(bus, getSource, applyShard) {
     mx,
     openModal,
     closeModal,
+    openPresetMenu,
+    closePresetMenu,
     exit,
     iterate,
     isActive: () => mx.active,

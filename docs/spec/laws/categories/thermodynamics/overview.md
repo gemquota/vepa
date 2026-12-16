@@ -8,16 +8,16 @@
 
 | Index | Law | Status | Help | Implementation |
 | --- | --- | --- | --- | --- |
-| 25 | [HEAT](../../thermodynamics/025_HEAT.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 26 | [COLD](../../thermodynamics/026_COLD.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 27 | [CONVECTION](../../thermodynamics/027_CONVECTION.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 28 | [PHASE_RADIATION](../../thermodynamics/028_PHASE_RADIATION.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 29 | [SUBLIMATION](../../thermodynamics/029_SUBLIMATION.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 42 | [MELT](../../thermodynamics/042_MELT.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 43 | [BOIL](../../thermodynamics/043_BOIL.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 44 | [CONDENSE](../../thermodynamics/044_CONDENSE.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 45 | [DEPOSIT](../../thermodynamics/045_DEPOSIT.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
-| 46 | [EXOTHERMIC](../../thermodynamics/046_EXOTHERMIC.md) | gated-no-export-evidence | LAW_HELP_DB | not found |
+| 25 | [HEAT](../../thermodynamics/025_HEAT.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 26 | [COLD](../../thermodynamics/026_COLD.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 27 | [CONVECTION](../../thermodynamics/027_CONVECTION.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 28 | [PHASE_RADIATION](../../thermodynamics/028_PHASE_RADIATION.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 29 | [SUBLIMATION](../../thermodynamics/029_SUBLIMATION.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 42 | [MELT](../../thermodynamics/042_MELT.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 43 | [BOIL](../../thermodynamics/043_BOIL.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 44 | [CONDENSE](../../thermodynamics/044_CONDENSE.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 45 | [DEPOSIT](../../thermodynamics/045_DEPOSIT.md) | wired | LAW_HELP_DB | src/physics/laws.js |
+| 46 | [EXOTHERMIC](../../thermodynamics/046_EXOTHERMIC.md) | wired | LAW_HELP_DB | src/physics/laws.js |
 | 98 | [ADIABATIC](../../thermodynamics/098_ADIABATIC.md) | wired | LAW_HELP_DB | src/physics/lawgroups/thermoLaws.js |
 | 99 | [COMPRESSION](../../thermodynamics/099_COMPRESSION.md) | wired | LAW_HELP_DB | src/physics/lawgroups/thermoLaws.js |
 | 100 | [EXPANSION](../../thermodynamics/100_EXPANSION.md) | wired | LAW_HELP_DB | src/physics/lawgroups/thermoLaws.js |

@@ -11,14 +11,6 @@ const WORLD = 2000;
 const DT = 0.25;
 const rng = () => 0.5;
 
-function lcg(seed) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
 function makeWorld(count, setup) {
   const buf = createParticleBuffer(MAX_PARTICLES, PARTICLE_STRIDE);
   const view = buf.view;
@@ -52,122 +44,116 @@ function makeWorld(count, setup) {
   return { view, dna };
 }
 
-describe('Batch 22 — ELASTICITY / TURBULENCE / CENTRIPETAL / ROTATION (indices 84-87)', () => {
-  it('ELASTICITY: overlapping particles are pushed apart', () => {
+describe('Batch 22 — HORIZON / RADIATION_PRESSURE / MASS_INERTIA / FIELD (indices 84-87)', () => {
+  it('HORIZON: attracts particles inside massive body capture radius', () => {
     const { view, dna } = makeWorld(2, (v, dna, b, i) => {
-      v[b + S.POS_X] = i === 0 ? 1000 : 1000.5; // overlap: 0.6+0.6-0.5 = 0.7
+      if (i === 0) {
+        v[b + S.POS_X] = 1000;
+        v[b + S.MASS] = 1.0;
+      } else {
+        v[b + S.POS_X] = 1005;
+        v[b + S.MASS] = 100.0;
+      }
     });
     const laws = createLawState();
-    set(laws, LAW_INDEXES.ELASTICITY);
-    expect(isSet(laws, LAW_INDEXES.ELASTICITY)).toBe(true);
-    const sep0 = view[PARTICLE_STRIDE + S.POS_X] - view[S.POS_X];
-    for (let t = 0; t < 20; t++) solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
-    const sep1 = view[PARTICLE_STRIDE + S.POS_X] - view[S.POS_X];
-    expect(sep1).toBeGreaterThan(sep0);
-    expect(sep1).toBeGreaterThan(1.0); // clearly separated, not stuck
+    set(laws, LAW_INDEXES.HORIZON);
+    expect(isSet(laws, LAW_INDEXES.HORIZON)).toBe(true);
+    solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
+    expect(view[S.VEL_X]).toBeGreaterThan(0);
   });
 
-  it('ELASTICITY: ELASTICITY DNA sets the restitution (high bounces more than low)', () => {
-    const run = (rest) => {
-      const { view, dna } = makeWorld(2, (v, dna, b, i) => {
-        v[b + S.POS_X] = i === 0 ? 1000 : 1000.5;
-        v[b + S.DNA_CACHE_START + D.ELASTICITY] = rest;
+  it('HORIZON gate: without HORIZON, mass separation stays zero', () => {
+    const { view, dna } = makeWorld(2, (v, dna, b, i) => {
+      v[b + S.POS_X] = i === 0 ? 1000 : 1005;
+      if (i === 1) v[b + S.MASS] = 100.0;
+    });
+    const laws = createLawState();
+    set(laws, LAW_INDEXES.ISOMERIZATION);
+    solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
+    expect(view[S.VEL_X]).toBe(0);
+  });
+
+  it('RADIATION_PRESSURE: pushes particles away from energetic neighbours', () => {
+    const { view, dna } = makeWorld(2, (v, dna, b, i) => {
+      if (i === 0) {
+        v[b + S.POS_X] = 1000;
+        v[b + S.ENERGY] = 0;
+      } else {
+        v[b + S.POS_X] = 1005;
+        v[b + S.ENERGY] = 180;
+      }
+    });
+    const laws = createLawState();
+    set(laws, LAW_INDEXES.RADIATION_PRESSURE);
+    expect(isSet(laws, LAW_INDEXES.RADIATION_PRESSURE)).toBe(true);
+    solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
+    expect(view[S.VEL_X]).toBeLessThan(0);
+  });
+
+  it('MASS_INERTIA: heavier bodies accelerate less under an equal applied force', () => {
+    const run = (massVal) => {
+      const { view, dna } = makeWorld(1, (v, dna, b) => {
+        v[b + S.POS_X] = 500;
+        v[b + S.MASS] = massVal;
+        v[b + S.DNA_CACHE_START + D.POLARITY] = 1;
       });
       const laws = createLawState();
-      set(laws, LAW_INDEXES.ELASTICITY);
-      for (let t = 0; t < 20; t++) solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
-      return view[PARTICLE_STRIDE + S.POS_X] - view[S.POS_X];
+      set(laws, LAW_INDEXES.ELECTRIC_FIELD);
+      set(laws, LAW_INDEXES.MASS_INERTIA);
+      expect(isSet(laws, LAW_INDEXES.MASS_INERTIA)).toBe(true);
+      solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
+      return view[S.VEL_X];
     };
-    expect(run(1.0)).toBeGreaterThan(run(0.0));
+    expect(run(1)).toBeGreaterThan(run(20));
   });
 
-  it('ELASTICITY gate: without ELASTICITY, separation is unchanged', () => {
-    const { view, dna } = makeWorld(2, (v, dna, b, i) => {
-      v[b + S.POS_X] = i === 0 ? 1000 : 1000.5;
-    });
-    const laws = createLawState();
-    set(laws, LAW_INDEXES.WRAP);
-    for (let t = 0; t < 20; t++) solve(view, 2, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
-    expect(view[PARTICLE_STRIDE + S.POS_X] - view[S.POS_X]).toBeCloseTo(0.5, 5);
+  it('FIELD: pulls off-center particles toward the world centre independent of neighbour count', () => {
+    const run = (count) => {
+      const { view, dna } = makeWorld(count, (v, dna, b, i) => {
+        v[b + S.POS_X] = i === 0 ? 700 : 705;
+        v[b + S.POS_Y] = 1000;
+        v[b + S.POS_Z] = 1000;
+      });
+      const laws = createLawState();
+      set(laws, LAW_INDEXES.FIELD);
+      expect(isSet(laws, LAW_INDEXES.FIELD)).toBe(true);
+      solve(view, count, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
+      return view[S.VEL_X];
+    };
+    const v1 = run(1);
+    const v4 = run(4);
+    expect(v1).toBeGreaterThan(0);
+    expect(v4).toBeCloseTo(v1, 6);
   });
 
-  it('TURBULENCE: noise kicks leave a resting particle with nonzero velocity', () => {
-    const { view, dna } = makeWorld(1);
-    const laws = createLawState();
-    set(laws, LAW_INDEXES.TURBULENCE);
-    set(laws, LAW_INDEXES.WRAP);
-    expect(isSet(laws, LAW_INDEXES.TURBULENCE)).toBe(true);
-    const prng = lcg(999);
-    for (let t = 0; t < 100; t++) solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, prng);
-    const speed = Math.hypot(view[S.VEL_X], view[S.VEL_Y], view[S.VEL_Z]);
-    expect(speed).toBeGreaterThan(0.05);
-  });
-
-  it('TURBULENCE gate: without TURBULENCE, velocity stays zero', () => {
-    const { view, dna } = makeWorld(1);
-    const laws = createLawState();
-    set(laws, LAW_INDEXES.WRAP);
-    const prng = lcg(999);
-    for (let t = 0; t < 100; t++) solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, prng);
-    expect(view[S.VEL_X]).toBe(0);
-    expect(view[S.VEL_Y]).toBe(0);
-  });
-
-  it('CENTRIPETAL: particles are pulled toward the world centre (∝ distance)', () => {
-    const { view, dna } = makeWorld(1, (v, dna, b) => {
-      v[b + S.POS_X] = 100; v[b + S.POS_Y] = 100; v[b + S.POS_Z] = 100;
-    });
-    const laws = createLawState();
-    set(laws, LAW_INDEXES.CENTRIPETAL);
-    expect(isSet(laws, LAW_INDEXES.CENTRIPETAL)).toBe(true);
-    const center = WORLD / 2;
-    const d0 = Math.hypot(view[S.POS_X] - center, view[S.POS_Y] - center, view[S.POS_Z] - center);
-    for (let t = 0; t < 200; t++) solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
-    const d1 = Math.hypot(view[S.POS_X] - center, view[S.POS_Y] - center, view[S.POS_Z] - center);
-    expect(d1).toBeLessThan(d0);
-    expect(view[S.VEL_X]).toBeGreaterThan(0);
-    expect(view[S.VEL_Y]).toBeGreaterThan(0);
-    expect(view[S.VEL_Z]).toBeGreaterThan(0);
-  });
-
-  it('CENTRIPETAL gate: without CENTRIPETAL, no central pull', () => {
-    const { view, dna } = makeWorld(1, (v, dna, b) => {
-      v[b + S.POS_X] = 100; v[b + S.POS_Y] = 100; v[b + S.POS_Z] = 100;
-    });
-    const laws = createLawState();
-    set(laws, LAW_INDEXES.WRAP);
-    for (let t = 0; t < 200; t++) solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
-    expect(view[S.VEL_X]).toBe(0);
-    expect(view[S.POS_X]).toBe(100);
-  });
-
-  it('ROTATION: tangential force spins the world (perpendicular to the radius)', () => {
-    const { view, dna } = makeWorld(1, (v, dna, b) => {
-      v[b + S.POS_X] = 700;  // offset (−300, 0) from centre (1000,1000)
-      v[b + S.POS_Y] = 1000;
-    });
-    const laws = createLawState();
-    set(laws, LAW_INDEXES.ROTATION);
-    expect(isSet(laws, LAW_INDEXES.ROTATION)).toBe(true);
-    // First impulse is purely tangential: offset (−300, 0) → force (0, −0.6).
-    solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
-    expect(view[S.VEL_Y]).toBeLessThan(0);
-    expect(view[S.VEL_X]).toBeCloseTo(0, 5);
-    // Long-run: the swirl carries the particle around the centre (−y drift).
-    for (let t = 0; t < 100; t++) solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
-    expect(view[S.VEL_Y]).toBeLessThan(0);
-    expect(view[S.POS_Y]).toBeLessThan(1000);
-  });
-
-  it('ROTATION gate: without ROTATION, no swirl', () => {
+  it('FIELD gate: without FIELD, no central pull', () => {
     const { view, dna } = makeWorld(1, (v, dna, b) => {
       v[b + S.POS_X] = 700;
       v[b + S.POS_Y] = 1000;
     });
     const laws = createLawState();
-    set(laws, LAW_INDEXES.WRAP);
-    for (let t = 0; t < 100; t++) solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
-    expect(view[S.VEL_Y]).toBe(0);
-    expect(view[S.POS_Y]).toBe(1000);
+    set(laws, LAW_INDEXES.ISOMERIZATION);
+    solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
+    expect(view[S.VEL_X]).toBe(0);
+    expect(view[S.POS_X]).toBe(700);
+  });
+
+  it('INERTIA (Mechanics 130): attenuates force response by particle mass in solver', () => {
+    const run = (withInertia) => {
+      const { view, dna } = makeWorld(1, (v, dna, b) => {
+        v[b + S.POS_X] = 700;
+        v[b + S.MASS] = 4.0;
+        v[b + S.DNA_CACHE_START + D.POLARITY] = 1;
+      });
+      const laws = createLawState();
+      set(laws, LAW_INDEXES.ELECTRIC_FIELD);
+      if (withInertia) set(laws, LAW_INDEXES.INERTIA);
+      solve(view, 1, PARTICLE_STRIDE, laws, dna, WORLD, DT, rng);
+      return view[S.VEL_X];
+    };
+    const withoutInr = run(false);
+    const withInr = run(true);
+    expect(withoutInr).toBeGreaterThan(0);
+    expect(withInr).toBeCloseTo(withoutInr / 4.0, 5);
   });
 });

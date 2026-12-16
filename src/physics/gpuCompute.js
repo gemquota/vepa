@@ -122,9 +122,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   // WGSL has no portable floating-point atomics. Accumulate fixed-point
-  // micro-forces instead; the CPU converts back after the readback. This is
-  // deterministic enough for the GPU path and, unlike f32 writes, race-free.
-  let fixed_scale = 1000000.0;
+  // units (scale = 16384) instead; 16384 keeps quantization error < 3.1e-5
+  // while supporting > 2,600 max-force (50.0) contributions before i32 overflow.
+  let fixed_scale = 16384.0;
   atomicAdd(&force_x[pi], i32(round(fx * fixed_scale)));
   atomicAdd(&force_y[pi], i32(round(fy * fixed_scale)));
   atomicAdd(&force_z[pi], i32(round(fz * fixed_scale)));
@@ -167,6 +167,109 @@ export async function createGPUContext() {
  * @param {object} params - { worldSize, G, softening, maxForce }
  * @returns {Float32Array} force buffers {fx, fy, fz} or null on failure
  */
+const GPU_FIXED_SCALE = 16384.0;
+
+function ensureGPUResources(gpu, count, pairCount) {
+  const pool = gpu._pool || (gpu._pool = {
+    countCap: 0,
+    pairCap: 0,
+    particleBuf: null,
+    pairBuf: null,
+    fxBuf: null,
+    fyBuf: null,
+    fzBuf: null,
+    uniformBuf: null,
+    readFx: null,
+    readFy: null,
+    readFz: null,
+    bindGroup: null,
+    particleData: null,
+    pairData: null,
+    zeroForces: null,
+    uniformBytes: new ArrayBuffer(32),
+  });
+  const { device, pipeline } = gpu;
+  const needParticleResize = count > pool.countCap || !pool.particleBuf;
+  const needPairResize = pairCount > pool.pairCap || !pool.pairBuf;
+
+  if (needParticleResize) {
+    pool.particleBuf?.destroy();
+    pool.fxBuf?.destroy();
+    pool.fyBuf?.destroy();
+    pool.fzBuf?.destroy();
+    pool.readFx?.destroy();
+    pool.readFy?.destroy();
+    pool.readFz?.destroy();
+
+    const newCap = Math.max(count, pool.countCap ? pool.countCap * 2 : 64);
+    pool.countCap = newCap;
+    pool.particleData = new Float32Array(newCap * 8);
+    pool.zeroForces = new Int32Array(newCap);
+    pool.particleBuf = device.createBuffer({
+      size: newCap * 8 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+    pool.fxBuf = device.createBuffer({
+      size: newCap * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    });
+    pool.fyBuf = device.createBuffer({
+      size: newCap * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    });
+    pool.fzBuf = device.createBuffer({
+      size: newCap * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    });
+    pool.readFx = device.createBuffer({
+      size: newCap * 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    pool.readFy = device.createBuffer({
+      size: newCap * 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    pool.readFz = device.createBuffer({
+      size: newCap * 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+  }
+
+  if (needPairResize) {
+    pool.pairBuf?.destroy();
+    const newPairCap = Math.max(pairCount, pool.pairCap ? pool.pairCap * 2 : 128);
+    pool.pairCap = newPairCap;
+    pool.pairData = new Uint32Array(newPairCap * 2);
+    pool.pairBuf = device.createBuffer({
+      size: newPairCap * 2 * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+  }
+
+  if (!pool.uniformBuf) {
+    pool.uniformBuf = device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+  }
+
+  if (needParticleResize || needPairResize || !pool.bindGroup) {
+    pool.bindGroup = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: pool.particleBuf } },
+        { binding: 1, resource: { buffer: pool.pairBuf } },
+        { binding: 2, resource: { buffer: pool.fxBuf } },
+        { binding: 3, resource: { buffer: pool.fyBuf } },
+        { binding: 4, resource: { buffer: pool.fzBuf } },
+        { binding: 5, resource: { buffer: pool.uniformBuf } },
+      ],
+    });
+  }
+
+  return pool;
+}
+
 export async function gpuComputeForces(gpu, view, count, pairs, params) {
   const { device, pipeline } = gpu;
   const ws = params.worldSize || 2000;
@@ -175,13 +278,15 @@ export async function gpuComputeForces(gpu, view, count, pairs, params) {
   const mf = params.maxForce || 50.0;
   const pairCount = pairs.length;
 
-  if (pairCount === 0) {
+  if (pairCount === 0 || count === 0) {
     return { fx: new Float32Array(count), fy: new Float32Array(count), fz: new Float32Array(count) };
   }
 
   try {
-    // ── Particle buffer (flattened: 4 floats per particle) ──
-    const particleData = new Float32Array(count * 8); // 8 floats per particle for alignment
+    const pool = ensureGPUResources(gpu, count, pairCount);
+    const { particleData, pairData, zeroForces, uniformBytes } = pool;
+
+    // ── Particle buffer (flattened: 8 floats per particle for 32-byte alignment) ──
     for (let i = 0; i < count; i++) {
       const b = i * PARTICLE_STRIDE;
       const off = i * 8;
@@ -196,117 +301,61 @@ export async function gpuComputeForces(gpu, view, count, pairs, params) {
     }
 
     // ── Pair buffer ──
-    const pairData = new Uint32Array(pairCount * 2);
     for (let k = 0; k < pairCount; k++) {
       pairData[k * 2] = pairs[k].i;
       pairData[k * 2 + 1] = pairs[k].j;
     }
 
-    // ── Uniform params ──
-    const uniformData = new Float32Array([count, pairCount, ws, G, eps, mf, 0, 0]);
-
-    // ── Create GPU buffers ──
-    const particleBuf = device.createBuffer({
-      size: particleData.byteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    const pairBuf = device.createBuffer({
-      size: pairData.byteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    const fxBuf = device.createBuffer({
-      size: count * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-    });
-    const fyBuf = device.createBuffer({
-      size: count * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-    });
-    const fzBuf = device.createBuffer({
-      size: count * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
-    });
-    const uniformBuf = device.createBuffer({
-      size: uniformData.byteLength,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-
-    // Read-back buffers (mappable)
-    const readFx = device.createBuffer({
-      size: count * 4,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    const readFy = device.createBuffer({
-      size: count * 4,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
-    const readFz = device.createBuffer({
-      size: count * 4,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    });
+    // ── Uniform params (u32 particle_count, u32 pair_count, f32 ws, G, eps, mf) ──
+    new Uint32Array(uniformBytes, 0, 2).set([count, pairCount]);
+    new Float32Array(uniformBytes, 8, 6).set([ws, G, eps, mf, 0, 0]);
 
     // ── Upload ──
-    device.queue.writeBuffer(particleBuf, 0, particleData);
-    device.queue.writeBuffer(pairBuf, 0, pairData);
-    device.queue.writeBuffer(uniformBuf, 0, uniformData);
-    // Zero force buffers
-    device.queue.writeBuffer(fxBuf, 0, new Int32Array(count));
-    device.queue.writeBuffer(fyBuf, 0, new Int32Array(count));
-    device.queue.writeBuffer(fzBuf, 0, new Int32Array(count));
-
-    // ── Bind group ──
-    const bindGroup = device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: particleBuf } },
-        { binding: 1, resource: { buffer: pairBuf } },
-        { binding: 2, resource: { buffer: fxBuf } },
-        { binding: 3, resource: { buffer: fyBuf } },
-        { binding: 4, resource: { buffer: fzBuf } },
-        { binding: 5, resource: { buffer: uniformBuf } },
-      ],
-    });
+    device.queue.writeBuffer(pool.particleBuf, 0, particleData, 0, count * 8);
+    device.queue.writeBuffer(pool.pairBuf, 0, pairData, 0, pairCount * 2);
+    device.queue.writeBuffer(pool.uniformBuf, 0, uniformBytes);
+    device.queue.writeBuffer(pool.fxBuf, 0, zeroForces, 0, count);
+    device.queue.writeBuffer(pool.fyBuf, 0, zeroForces, 0, count);
+    device.queue.writeBuffer(pool.fzBuf, 0, zeroForces, 0, count);
 
     // ── Dispatch ──
     const commandEncoder = device.createCommandEncoder();
     const passEncoder = commandEncoder.beginComputePass();
     passEncoder.setPipeline(pipeline);
-    passEncoder.setBindGroup(0, bindGroup);
+    passEncoder.setBindGroup(0, pool.bindGroup);
     const workgroups = Math.ceil(pairCount / 64);
     passEncoder.dispatchWorkgroups(workgroups);
     passEncoder.end();
 
-    // Copy results to read-back buffers
-    commandEncoder.copyBufferToBuffer(fxBuf, 0, readFx, 0, count * 4);
-    commandEncoder.copyBufferToBuffer(fyBuf, 0, readFy, 0, count * 4);
-    commandEncoder.copyBufferToBuffer(fzBuf, 0, readFz, 0, count * 4);
+    const copyBytes = count * 4;
+    commandEncoder.copyBufferToBuffer(pool.fxBuf, 0, pool.readFx, 0, copyBytes);
+    commandEncoder.copyBufferToBuffer(pool.fyBuf, 0, pool.readFy, 0, copyBytes);
+    commandEncoder.copyBufferToBuffer(pool.fzBuf, 0, pool.readFz, 0, copyBytes);
 
     device.queue.submit([commandEncoder.finish()]);
 
     // ── Read back ──
-    await readFx.mapAsync(GPUMapMode.READ);
-    await readFy.mapAsync(GPUMapMode.READ);
-    await readFz.mapAsync(GPUMapMode.READ);
+    await Promise.all([
+      pool.readFx.mapAsync(GPUMapMode.READ, 0, copyBytes),
+      pool.readFy.mapAsync(GPUMapMode.READ, 0, copyBytes),
+      pool.readFz.mapAsync(GPUMapMode.READ, 0, copyBytes),
+    ]);
 
-    const rawFx = new Int32Array(readFx.getMappedRange().slice(0));
-    const rawFy = new Int32Array(readFy.getMappedRange().slice(0));
-    const rawFz = new Int32Array(readFz.getMappedRange().slice(0));
+    const rawFx = new Int32Array(pool.readFx.getMappedRange(0, copyBytes));
+    const rawFy = new Int32Array(pool.readFy.getMappedRange(0, copyBytes));
+    const rawFz = new Int32Array(pool.readFz.getMappedRange(0, copyBytes));
     const fx = new Float32Array(count);
     const fy = new Float32Array(count);
     const fz = new Float32Array(count);
     for (let i = 0; i < count; i++) {
-      fx[i] = rawFx[i] / 1000000;
-      fy[i] = rawFy[i] / 1000000;
-      fz[i] = rawFz[i] / 1000000;
+      fx[i] = rawFx[i] / GPU_FIXED_SCALE;
+      fy[i] = rawFy[i] / GPU_FIXED_SCALE;
+      fz[i] = rawFz[i] / GPU_FIXED_SCALE;
     }
 
-    readFx.unmap(); readFy.unmap(); readFz.unmap();
-
-    // Cleanup GPU buffers
-    particleBuf.destroy(); pairBuf.destroy();
-    fxBuf.destroy(); fyBuf.destroy(); fzBuf.destroy();
-    uniformBuf.destroy();
-    readFx.destroy(); readFy.destroy(); readFz.destroy();
+    pool.readFx.unmap();
+    pool.readFy.unmap();
+    pool.readFz.unmap();
 
     return { fx, fy, fz };
   } catch (e) {

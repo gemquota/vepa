@@ -7,8 +7,8 @@
 | Index | 3 |
 | Category | physics |
 | Color | RED |
-| Status | metadata-only |
-| Solver gate references | 0 |
+| Status | wired |
+| Solver gate references | 1 |
 | Help source | LAW_HELP_DB |
 
 ## Parameters
@@ -26,13 +26,13 @@
 
 ## Implementation evidence
 
-No exported implementation candidate was found.
+[src/physics/laws.js](src/physics/laws.js), [src/physics/solver.js](src/physics/solver.js)
 
 ## Verification evidence
 
-- Tests: [tests/audit/batch_01.test.js](../../../../tests/audit/batch_01.test.js)
+- Tests: [tests/audit/batch_01.test.js](tests/audit/batch_01.test.js)
 - Audits: No filename-matched audit record found.
 
 ## Interpretation boundary
 
-This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/lawgroups/SPEC.md](../../../../src/physics/lawgroups/SPEC.md).
+This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/solver.js](src/physics/solver.js) and [SPEC.md](SPEC.md).

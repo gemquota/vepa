@@ -177,6 +177,9 @@ describe('Batch 08 audit — PHASE_RADIATION / SUBLIMATION / TIME_DILATION / DIM
     it('weak-field GR: clocks run slow beside a massive body (mass 40 at r 0.5 → localDt ≈ 0.9165)', () => {
       const buf = view(2);
       // Neighbour body: particle 1 sits on top of particle 0 (r ≈ 0.5).
+      buf[S.POS_X] = 100;
+      buf[S.POS_Y] = 100;
+      buf[S.POS_Z] = 100;
       buf[PARTICLE_STRIDE + S.POS_X] = 100;
       buf[PARTICLE_STRIDE + S.POS_Y] = 100;
       buf[PARTICLE_STRIDE + S.POS_Z] = 100;

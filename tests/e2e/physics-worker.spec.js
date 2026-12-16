@@ -67,8 +67,7 @@ test('GPU opt-in remains safe when WebGPU is unavailable', async ({ page }) => {
 
 test('labels CPU as the active backend until GPU dispatch is integrated', async ({ page }) => {
   await page.goto('/');
-  const select = page.locator('#compute-engine');
-  await expect(select).toHaveValue('cpu');
-  await expect(select.locator('option[value="gpu"]')).toBeDisabled();
-  await expect(page.locator('#compute-engine-status')).toContainText('not connected to the active solver');
+  await expect(page.locator('#compute-engine')).toHaveCount(0);
+  await expect(page.locator('#compute-engine-status')).toContainText('Active physics backend: CPU');
+  await expect(page.locator('#compute-engine-status')).toContainText('not connected to the active simulation solver');
 });

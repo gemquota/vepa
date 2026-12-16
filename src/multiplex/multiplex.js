@@ -11,6 +11,7 @@ import {
   WORLD_SIZE,
   PARTICLE_STRIDE,
   MAX_PARTICLES,
+  MAX_SPECIES,
   STRIDE_INDEXES,
   DNA_RANGES,
   LAW_COUNT,
@@ -21,16 +22,18 @@ import { createLawState, getActiveCount } from '../state/lawState.js';
 import { createSpeciationEngine, updateSpeciation } from '../engines/speciation.js';
 import { createWorldParams, clampWorldParam } from '../state/worldParams.js';
 import { runtimeConfig } from '../state/runtimeConfig.js';
-import { solve, drainOffspring } from '../physics/solver.js';
-import { createRenderer, renderFrame, resize as resizeRenderer } from '../render/renderer.js';
-import { initCamera } from '../ui/camera.js';
+import { solve, drainOffspring, resetOffspringRing } from '../physics/solver.js';
+import { swapFieldCache, commitFieldCache } from '../physics/fields.js';
+import { createRenderer, renderFrame, renderParticlesTile, resize as resizeRenderer } from '../render/renderer.js';
+import camera, { initCamera } from '../ui/camera.js';
 import { SplitMix32 } from '../core/prng.js';
+import { syncShardPool, drainShardPool, dispatchShardPool, stopShardPool } from './shardPool.js';
 
 const S = STRIDE_INDEXES;
 
 export const MULTIPLEX_DEFAULTS = {
-  cols: 2,
-  rows: 2,
+  cols: 3,
+  rows: 5,
   randomizeLaws: true,
   randomizeDNA: true,
   randomizePopulation: true,
@@ -44,7 +47,7 @@ export const MULTIPLEX_DEFAULTS = {
   paused: false,             // freeze shard stepping (main sim keeps running)
   maxIterations: 0,          // 0 = unlimited; auto-iterate stops at this count
   variationDrift: 0,         // per-iteration variation increase (evolutionary pressure)
-  populationScale: 1.0,      // scales the dynamic per-shard population cap (0.25–1)
+  populationScale: 0.05,     // scales the dynamic per-shard population cap and world size (0.01–1)
   spawnSpecies: 5,           // species count for freshly SPAWNED shard populations (1–5)
   fitnessWindow: 32,         // rolling alive-count window feeding GROWTH / STABILITY / DELTA
   seed: 0,                   // 0 = random source seed; >0 = deterministic runs
@@ -62,6 +65,10 @@ export const MULTIPLEX_DEFAULTS = {
   historyDepth: 6,           // generations of shard history kept for COMPARE/HIST + revert (1-12)
   importOnExit: true,        // exit imports the selected shard into the main world
   renderQuality: 'eco',      // 'eco' | 'full' — previews skip halos/grid, DPR 1.25
+  shardMode: 'auto',         // 'auto' | 'workers' | 'batched' | 'sync'
+  shardSliceSize: 16,        // shards per execution batch above 16x (1-32)
+  shardBudgetMs: 12,         // soft per-frame budget (ms) in batched mode (0 = exact slice)
+  shardMaxInteractions: 0,   // 0 = keep baseline MAX_INTERACTIONS; >0 = explicit per-shard interaction cap
   fitnessWeights: {
     population: 1,
     growth: 0,
@@ -96,10 +103,13 @@ export const MULTIPLEX_DEFAULTS = {
   },
 };
 
-/** Hard cap on concurrent shards (keeps the main thread usable). */
-export const MAX_SHARDS = 16;
+/** Hard cap on concurrent shards (supports up to 16×16 sharded grids). */
+export const MAX_SHARDS = 256;
 
-/** Floor for the dynamic per-shard population cap (keeps shards alive at 16×). */
+/** Grids larger than this switch to execution sharding + Tile-Atlas canvas. */
+export const ATLAS_SHARD_THRESHOLD = 16;
+
+/** Floor for the dynamic per-shard population cap (keeps shards alive at high N). */
 export const MIN_SHARD_POPULATION = 250;
 
 /** Exploration floor for cooling: variation never anneals below this. */
@@ -107,6 +117,26 @@ export const VARIATION_FLOOR = 0.05;
 
 /** Cap for the adaptive iterate interval (base × up to ~10 at 400). */
 export const ADAPTIVE_INTERVAL_CAP = 4000;
+
+/**
+ * Capacity, solver-grid, and structural world parameters that must NOT be
+ * randomly perturbed between shards (preventing runaway MAX_INTERACTIONS,
+ * disabled AUTO_TUNE, or oversized 24³ fields from freezing high-count runs).
+ */
+export const NON_VARIED_PARAM_KEYS = new Set([
+  'WORLD_SIZE',
+  'PARTICLE_COUNT',
+  'INITIAL_POP',
+  'MAX_POP',
+  'AUTO_TUNE',
+  'GRID_DIM',
+  'CELL_CAP',
+  'MAX_INTERACTIONS',
+  'NEIGHBOR_BUF',
+  'EXPENSIVE_LAW_CADENCE',
+  'FIELD_GRID_DIM',
+  'SPAWN_RATE',
+]);
 
 /** The 14 fitness metrics exposed to the FIT tab (weighted composite). */
 export const FITNESS_METRICS = Object.freeze([
@@ -135,16 +165,35 @@ export const ALIVE_WINDOW_SIZE = 32;
 /** Spatial bins per axis for the EXPLORATION metric (4×4×4 = 64 bins). */
 export const EXPLORATION_BINS = 4;
 
+/** Clamp POP SCALE into the supported 1%–100% range [0.01, 1]. */
+export function normalizePopulationScale(scale = 1) {
+  const n = typeof scale === 'number' ? scale : parseFloat(scale);
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(0.01, Math.min(1, n));
+}
+
 /**
  * Dynamic per-shard population cap: the more shards run at once, the smaller
  * each shard's population gets (inverse-square-root curve), so the combined
- * physics budget stays bounded. `scale` (0.25–1) is the live POP SCALE knob.
+ * physics budget stays bounded. `scale` (0.01–1) is the live POP SCALE knob.
  */
 export function computeShardPopulationCap(total, scale = 1) {
   const count = Math.max(1, Math.round(total) || 1);
   const base = Math.floor(MAX_PARTICLES / Math.sqrt(count));
-  const scaled = Math.floor(base * Math.max(0.1, Math.min(1, parseFloat(scale) || 1)));
+  const scaled = Math.floor(base * normalizePopulationScale(scale));
   return Math.max(MIN_SHARD_POPULATION, Math.min(MAX_PARTICLES, scaled));
+}
+
+/**
+ * Volume-preserving 3D shard world size for a given POP SCALE (0.01–1).
+ * Scaling side length by ∛scale keeps spatial particle density and neighbor
+ * spacing consistent when POP SCALE shrinks down to 1%.
+ */
+export function computeShardWorldSize(baseWorldSize = WORLD_SIZE, scale = 1) {
+  const base = Number.isFinite(baseWorldSize) && baseWorldSize > 0 ? baseWorldSize : WORLD_SIZE;
+  const s = normalizePopulationScale(scale);
+  if (s >= 1) return base;
+  return Math.max(1, Math.round(base * Math.cbrt(s)));
 }
 
 /** Species colour palette for freshly spawned shard populations. */
@@ -174,6 +223,7 @@ export function createMultiplex(bus) {
     tick: 0,
     populationCap: 0,
     sourceSeed: (Date.now() & 0x7fffffff) | 0,
+    baseWorldSize: WORLD_SIZE,
     worldSize: WORLD_SIZE,
     deltaHistory: [],
     runningBounds: null,       // cross-generation min/max for stable fitness
@@ -186,7 +236,32 @@ export function createMultiplex(bus) {
     baseWorldParams: null,     // world params the multiplex was derived from
     container: null,
     onResize: null,
+    shardCursor: 0,
+    atlasMode: false,
+    atlasCanvas: null,
+    atlasRenderer: null,
+    atlasDirty: true,
+    _camSig: '',
+    shardingStats: { mode: 'sync', workers: 0, batches: 1, activeBatch: 0, sliceSize: 16, stepped: 0 },
+    _pool: null,
+    _cooldownFrames: 0,
+    _shardStepEma: 0,
   };
+}
+
+function normalizeShardMode(mode) {
+  return (mode === 'workers' || mode === 'batched' || mode === 'sync' || mode === 'auto') ? mode : 'auto';
+}
+
+function maybeSyncShardPool(mx) {
+  const mode = normalizeShardMode(mx.config && mx.config.shardMode);
+  const total = mx.shards ? mx.shards.length : 0;
+  const wantPool = mode === 'workers' || (mode === 'auto' && total > ATLAS_SHARD_THRESHOLD);
+  if (wantPool) {
+    return syncShardPool(mx);
+  }
+  stopShardPool(mx);
+  return false;
 }
 
 /**
@@ -201,9 +276,19 @@ export function startMultiplex(mx, source, config, container) {
     fitnessWeights: { ...((config && config.fitnessWeights) || MULTIPLEX_DEFAULTS.fitnessWeights) },
     fitnessModes: { ...((config && config.fitnessModes) || MULTIPLEX_DEFAULTS.fitnessModes) },
   };
+  mx.config.shardMode = normalizeShardMode(mx.config.shardMode);
+  mx.config.shardSliceSize = Math.max(1, Math.min(32, Math.round(mx.config.shardSliceSize) || 16));
+  mx.config.shardBudgetMs = Number.isFinite(mx.config.shardBudgetMs) ? Math.max(0, mx.config.shardBudgetMs) : 12;
+  mx.config.shardMaxInteractions = Number.isFinite(mx.config.shardMaxInteractions)
+    ? Math.max(0, Math.min(4000, Math.round(mx.config.shardMaxInteractions)))
+    : 0;
   mx.active = true;
   mx.iteration = 0;
   mx.tick = 0;
+  mx.shardCursor = 0;
+  mx._cooldownFrames = 0;
+  mx._shardStepEma = 0;
+  mx.atlasDirty = true;
   mx.runningBounds = null;
   mx.bestFitness = null;
   mx.bestIteration = 0;
@@ -214,23 +299,37 @@ export function startMultiplex(mx, source, config, container) {
   // The live WORLD panel state is the parameter baseline every shard derives
   // from (and the COMPARE tab's PARAMS row measures divergence against).
   mx.baseWorldParams = { ...(runtimeConfig.worldParams || createWorldParams()) };
+  const baseWs = (source && Number.isFinite(source.baseWorldSize) && source.baseWorldSize > 0)
+    ? source.baseWorldSize
+    : ((source && Number.isFinite(source.worldSize) && source.worldSize > 0) ? source.worldSize : WORLD_SIZE);
+  mx.config.populationScale = normalizePopulationScale(mx.config.populationScale);
+  mx.baseWorldSize = baseWs;
+  mx.worldSize = computeShardWorldSize(baseWs, mx.config.populationScale);
   mx.container = container || null;
   const seed = Math.max(1, Math.round(mx.config.seed) || 0);
   mx.sourceSeed = seed > 0 ? (seed & 0x7fffffff) | 0 : (Date.now() & 0x7fffffff) | 0;
   buildShards(mx, source, false);
+  maybeSyncShardPool(mx);
   // Generation 0 is the first on-screen grid state — history starts here.
   recordHistory(mx, getFitnessReport(mx));
 }
 
 /**
- * Leave multiplex mode: tear down shards and their canvases.
+ * Leave multiplex mode: tear down shards, worker pool, and canvases.
  */
 export function stopMultiplex(mx) {
+  stopShardPool(mx);
   for (const shard of mx.shards) {
     if (shard.wrapper && shard.wrapper.parentNode) {
       shard.wrapper.parentNode.removeChild(shard.wrapper);
     }
   }
+  if (mx.atlasCanvas && mx.atlasCanvas.parentNode) {
+    mx.atlasCanvas.parentNode.removeChild(mx.atlasCanvas);
+  }
+  mx.atlasCanvas = null;
+  mx.atlasRenderer = null;
+  mx.atlasMode = false;
   if (mx.onResize && typeof window !== 'undefined') {
     window.removeEventListener('resize', mx.onResize);
     mx.onResize = null;
@@ -322,59 +421,181 @@ export function iterateMultiplex(mx, opts = {}) {
   recordDelta(mx);
   // The on-screen grid (post-rebuild, elites restored) is a new history entry.
   recordHistory(mx, report);
+  mx.shardCursor = 0;
+  mx.atlasDirty = true;
+  maybeSyncShardPool(mx);
   return { ...progress, iteration: mx.iteration };
 }
 
-/** Advance physics on every shard by one step. */
+function stepSingleShard(shard, effWorldSize, baseWs, substeps, subDt, highCountMode = false) {
+  if (!shard || shard.count <= 0) return;
+  shard.worldSize = effWorldSize;
+  shard.baseWorldSize = baseWs;
+  if (shard.worldParams) runtimeConfig.worldParams = shard.worldParams;
+  const prevFields = swapFieldCache(shard.fieldSlot);
+  try {
+    for (let s = 0; s < substeps; s++) {
+      resetOffspringRing();
+      solve(
+        shard.view,
+        shard.count,
+        PARTICLE_STRIDE,
+        shard.laws,
+        shard.dna,
+        effWorldSize,
+        subDt,
+        () => shard.prng.next(),
+      );
+      const spawned = drainOffspring();
+      if (!highCountMode || shard.count >= shard.maxCount * 0.85 || (shard.tick & 3) === 0) {
+        collectDeadSlots(shard);
+      }
+      if (spawned.length) writeOffspringList(shard, spawned);
+    }
+  } finally {
+    commitFieldCache(shard.fieldSlot, prevFields);
+  }
+  updateShardWindow(shard);
+  shard.tick++;
+  shard.dirty = true;
+  if (!highCountMode || (shard.tick & 3) === 0) {
+    const specEvents = updateSpeciation(shard.speciation, shard.view, shard.count, PARTICLE_STRIDE, shard.dna, effWorldSize, {
+      lawActiveCount: getActiveCount(shard.laws),
+      wallFactor: shard.worldParams ? Math.min(1, Math.round(shard.worldParams.WALLS_PRESET || 0) / 3) : 0,
+      silent: true,
+    });
+    if (specEvents && specEvents.length) shard._noveltyDirty = true;
+  }
+}
+
+/** Advance physics on multiplex shards (supports synchronous, batched time-slicing, and multi-worker pooling). */
 export function stepMultiplex(mx, dt, simSpeed, worldSize) {
   const cfg = mx.config || {};
-  if (cfg.paused) return; // frozen grid — the main sim keeps stepping
+  if (cfg.paused || !mx.shards.length) return; // frozen grid — the main sim keeps stepping
+  const baseWs = Number.isFinite(worldSize) && worldSize > 0 ? worldSize : (mx.baseWorldSize || WORLD_SIZE);
+  const effWorldSize = computeShardWorldSize(baseWs, cfg.populationScale);
+  mx.baseWorldSize = baseWs;
+  mx.worldSize = effWorldSize;
   const effDt = dt * simSpeed * Math.max(0.05, cfg.simSpeed || 1);
   const substeps = Math.max(1, Math.min(8, Math.round(cfg.substeps) || 1));
   const subDt = effDt / substeps;
   const t0 = performance.now();
-  // Per-shard world params: the solver reads the runtimeConfig singleton, so
-  // each shard's knobs are swapped in for the duration of its tick and the
-  // live world's params are restored afterwards. The whole loop is
-  // synchronous (no awaits), so the swap is race-free on the main thread.
-  const savedWorldParams = runtimeConfig.worldParams;
-  try {
-    for (const shard of mx.shards) {
-      if (shard.count <= 0) continue;
-      if (shard.worldParams) runtimeConfig.worldParams = shard.worldParams;
-      for (let s = 0; s < substeps; s++) {
-        solve(
-          shard.view,
-          shard.count,
-          PARTICLE_STRIDE,
-          shard.laws,
-          shard.dna,
-          worldSize,
-          subDt,
-          () => shard.prng.next(),
-        );
+  const total = mx.shards.length;
+  const highCountMode = total > ATLAS_SHARD_THRESHOLD;
+  const mode = normalizeShardMode(cfg.shardMode);
+  const sliceSize = Math.max(1, Math.min(32, Math.round(cfg.shardSliceSize) || 16));
+  const budgetMs = Number.isFinite(cfg.shardBudgetMs) ? Math.max(0, cfg.shardBudgetMs) : 12;
+
+  const useWorkers = (mode === 'workers' || (mode === 'auto' && total > ATLAS_SHARD_THRESHOLD))
+    && mx._pool && mx._pool.workers && mx._pool.workers.length > 0 && !mx._pool.failed;
+  const useBatched = !useWorkers && (mode === 'batched' || (mode === 'auto' && total > ATLAS_SHARD_THRESHOLD)) && sliceSize < total;
+
+  // Frame-overrun yield: after a heavy cold/dense slice, give the browser one
+  // zero-physics animation frame so input, scroll, and UI events stay snappy.
+  if (useBatched && budgetMs > 0 && mx._cooldownFrames > 0) {
+    mx._cooldownFrames--;
+    if (mx.shardingStats) mx.shardingStats.stepped = 0;
+    return;
+  }
+
+  let batches = 1;
+  let stepped = 0;
+
+  if (useWorkers) {
+    const results = drainShardPool(mx);
+    for (const res of results) {
+      const shard = mx.shards[res.id];
+      if (!shard) continue;
+      shard.worldSize = effWorldSize;
+      shard.baseWorldSize = baseWs;
+      if (!highCountMode || shard.count >= shard.maxCount * 0.85 || (shard.tick & 3) === 0 || (res.offspring && res.offspring.length)) {
+        collectDeadSlots(shard);
       }
-      collectDeadSlots(shard);
-      spawnShardOffspring(shard);
+      if (res.offspring && res.offspring.length) {
+        writeOffspringList(shard, res.offspring);
+      }
       updateShardWindow(shard);
       shard.tick++;
-      // Set A.3 — per-shard speciation: field isolation proxied by the
-      // shard's own wall preset; silent so shards never touch the main bus.
-      updateSpeciation(shard.speciation, shard.view, shard.count, PARTICLE_STRIDE, shard.dna, worldSize, {
-        lawActiveCount: getActiveCount(shard.laws),
-        wallFactor: shard.worldParams ? Math.min(1, Math.round(shard.worldParams.WALLS_PRESET || 0) / 3) : 0,
-        silent: true,
-      });
+      shard.dirty = true;
+      stepped++;
+      if (!highCountMode || (shard.tick & 3) === 0) {
+        const specEvents = updateSpeciation(shard.speciation, shard.view, shard.count, PARTICLE_STRIDE, shard.dna, effWorldSize, {
+          lawActiveCount: getActiveCount(shard.laws),
+          wallFactor: shard.worldParams ? Math.min(1, Math.round(shard.worldParams.WALLS_PRESET || 0) / 3) : 0,
+          silent: true,
+        });
+        if (specEvents && specEvents.length) shard._noveltyDirty = true;
+      }
     }
-  } finally {
-    runtimeConfig.worldParams = savedWorldParams;
+    dispatchShardPool(mx, effDt, substeps);
+    mx.shardingStats = {
+      mode: 'workers',
+      workers: mx._pool.workers.length,
+      batches: 1,
+      activeBatch: 0,
+      sliceSize: total,
+      stepped,
+    };
+  } else {
+    // Per-shard world params: the solver reads the runtimeConfig singleton, so
+    // each shard's knobs are swapped in for the duration of its tick and the
+    // live world's params are restored afterwards. The whole loop is
+    // synchronous (no awaits), so the swap is race-free on the main thread.
+    const savedWorldParams = runtimeConfig.worldParams;
+    try {
+      if (useBatched) {
+        batches = Math.max(1, Math.ceil(total / sliceSize));
+        const activeBatch = Math.floor((mx.shardCursor || 0) / sliceSize) % batches;
+        for (let k = 0; k < sliceSize; k++) {
+          const idx = ((mx.shardCursor || 0) + k) % total;
+          const sStart = performance.now();
+          stepSingleShard(mx.shards[idx], effWorldSize, baseWs, substeps, subDt, highCountMode);
+          const sDur = performance.now() - sStart;
+          mx._shardStepEma = mx._shardStepEma > 0 ? mx._shardStepEma * 0.8 + sDur * 0.2 : sDur;
+          stepped++;
+          if (budgetMs > 0) {
+            const elapsed = performance.now() - t0;
+            if (elapsed >= budgetMs || elapsed + mx._shardStepEma * 0.65 > budgetMs) break;
+          }
+        }
+        mx.shardCursor = ((mx.shardCursor || 0) + stepped) % total;
+        mx.shardingStats = {
+          mode: 'batched',
+          workers: 0,
+          batches,
+          activeBatch,
+          sliceSize,
+          stepped,
+        };
+      } else {
+        for (const shard of mx.shards) {
+          stepSingleShard(shard, effWorldSize, baseWs, substeps, subDt, highCountMode);
+          stepped++;
+        }
+        mx.shardingStats = {
+          mode: 'sync',
+          workers: 0,
+          batches: 1,
+          activeBatch: 0,
+          sliceSize: total,
+          stepped,
+        };
+      }
+    } finally {
+      runtimeConfig.worldParams = savedWorldParams;
+    }
   }
+
   const tickMs = performance.now() - t0;
+  if (useBatched && budgetMs > 0 && tickMs > Math.max(20, budgetMs * 1.75)) {
+    mx._cooldownFrames = tickMs > Math.max(40, budgetMs * 3.5) ? 2 : 1;
+  }
   mx.lastTickMs = mx.lastTickMs === undefined ? tickMs : mx.lastTickMs * 0.85 + tickMs * 0.15;
   mx.tick++;
-  mx.worldSize = worldSize;
-  // One pure per-tick measurement (the UI reads the report without recording).
-  recordDelta(mx);
+  // One pure per-tick measurement (cadenced on full sweep when >16x batched).
+  if (batches <= 1 || mx.tick % batches === 0 || !mx.deltaHistory || !mx.deltaHistory.length) {
+    recordDelta(mx);
+  }
   // Auto-iterate: hands-off guided evolution — regenerate every shard on a
   // fixed cadence. Selection policy lives inside iterateMultiplex (elitist
   // pre-rebuild fittest, or post-rebuild follow).
@@ -414,11 +635,11 @@ export function selectFittestShard(mx, report) {
 export function selectFollowShard(mx, prevSnapshot, skipIndex = -1) {
   if (!mx.shards.length || !prevSnapshot) return;
   const worldSize = mx.worldSize || WORLD_SIZE;
-  const prev = computeShardMetrics(shardFromSnapshot(prevSnapshot), worldSize);
+  const prev = computeShardMetrics(shardFromSnapshot(prevSnapshot), prevSnapshot.worldSize || worldSize);
   const candidates = [];
   for (const shard of mx.shards) {
     if (skipIndex >= 0 && shard.id === skipIndex) continue;
-    candidates.push({ id: shard.id, metrics: computeShardMetrics(shard, worldSize) });
+    candidates.push({ id: shard.id, metrics: computeShardMetrics(shard, shard.worldSize || worldSize) });
   }
   if (!candidates.length) return;
   // Min-max normalize each base metric across prev + candidates, then pick
@@ -501,10 +722,16 @@ function shardFromSnapshot(snap) {
     count: snap.count,
     speciesCount: snap.speciesCount,
     maxCount: snap.maxCount,
+    worldSize: snap.worldSize,
+    baseWorldSize: snap.baseWorldSize,
     aliveWindow: snap.aliveWindow,
     prevAlive: snap.prevAlive,
   };
 }
+
+// Preallocated zero-GC scratch arrays for computeShardMetrics().
+const _metricBins = new Int32Array(EXPLORATION_BINS ** 3);
+const _metricSpeciesCounts = new Int32Array(MAX_SPECIES);
 
 /**
  * Raw fitness metrics for one shard. All values are bounded: rates are
@@ -528,11 +755,13 @@ export function computeShardMetrics(shard, worldSize = WORLD_SIZE) {
     novelty: 0,
   };
   if (!shard || !shard.view) return out;
-  const n = Math.min(shard.count || 0, (shard.view.length / PARTICLE_STRIDE) | 0);
+  const view = shard.view;
+  const n = Math.min(shard.count || 0, (view.length / PARTICLE_STRIDE) | 0);
   const binSize = Math.max(1, worldSize / EXPLORATION_BINS);
-  const binCount = EXPLORATION_BINS ** 3;
-  const bins = new Array(binCount).fill(0);
-  const speciesCounts = new Map();
+  const invBinSize = 1 / binSize;
+  const binCount = _metricBins.length;
+  _metricBins.fill(0);
+  _metricSpeciesCounts.fill(0);
   let alive = 0;
   let ageSum = 0;
   let energySum = 0;
@@ -543,25 +772,29 @@ export function computeShardMetrics(shard, worldSize = WORLD_SIZE) {
   let bondsSum = 0;
   for (let p = 0; p < n; p++) {
     const b = p * PARTICLE_STRIDE;
-    if (shard.view[b + S.DEAD] >= 0.5) continue;
+    if (view[b + S.DEAD] >= 0.5) continue;
     alive++;
-    ageSum += shard.view[b + S.AGE] || 0;
-    energySum += shard.view[b + S.ENERGY] || 0;
-    reservesSum += shard.view[b + S.STORED_ENERGY] || 0;
-    armorSum += shard.view[b + S.ARMOR] || 0;
-    mobilitySum += Math.hypot(
-      shard.view[b + S.VEL_X] || 0,
-      shard.view[b + S.VEL_Y] || 0,
-      shard.view[b + S.VEL_Z] || 0,
-    );
-    signalSum += shard.view[b + S.SIGNAL] || 0;
-    bondsSum += shard.view[b + S.BOND_COUNT] || 0;
-    const sp = shard.view[b + S.SPECIES_ID] | 0;
-    speciesCounts.set(sp, (speciesCounts.get(sp) || 0) + 1);
-    const bx = Math.max(0, Math.min(EXPLORATION_BINS - 1, Math.floor(shard.view[b + S.POS_X] / binSize)));
-    const by = Math.max(0, Math.min(EXPLORATION_BINS - 1, Math.floor(shard.view[b + S.POS_Y] / binSize)));
-    const bz = Math.max(0, Math.min(EXPLORATION_BINS - 1, Math.floor(shard.view[b + S.POS_Z] / binSize)));
-    bins[bx * EXPLORATION_BINS * EXPLORATION_BINS + by * EXPLORATION_BINS + bz]++;
+    ageSum += view[b + S.AGE] || 0;
+    energySum += view[b + S.ENERGY] || 0;
+    reservesSum += view[b + S.STORED_ENERGY] || 0;
+    armorSum += view[b + S.ARMOR] || 0;
+    const vx = view[b + S.VEL_X] || 0;
+    const vy = view[b + S.VEL_Y] || 0;
+    const vz = view[b + S.VEL_Z] || 0;
+    mobilitySum += Math.sqrt(vx * vx + vy * vy + vz * vz);
+    signalSum += view[b + S.SIGNAL] || 0;
+    bondsSum += view[b + S.BOND_COUNT] || 0;
+    let sp = view[b + S.SPECIES_ID] | 0;
+    if (sp < 0) sp = 0;
+    else if (sp >= MAX_SPECIES) sp = MAX_SPECIES - 1;
+    _metricSpeciesCounts[sp]++;
+    let bx = Math.floor(view[b + S.POS_X] * invBinSize);
+    let by = Math.floor(view[b + S.POS_Y] * invBinSize);
+    let bz = Math.floor(view[b + S.POS_Z] * invBinSize);
+    bx = bx < 0 ? 0 : bx >= EXPLORATION_BINS ? EXPLORATION_BINS - 1 : bx;
+    by = by < 0 ? 0 : by >= EXPLORATION_BINS ? EXPLORATION_BINS - 1 : by;
+    bz = bz < 0 ? 0 : bz >= EXPLORATION_BINS ? EXPLORATION_BINS - 1 : bz;
+    _metricBins[bx * (EXPLORATION_BINS * EXPLORATION_BINS) + by * EXPLORATION_BINS + bz]++;
   }
   out.population = alive;
   out.growth = alive - (Number.isFinite(shard.prevAlive) ? shard.prevAlive : alive);
@@ -573,22 +806,23 @@ export function computeShardMetrics(shard, worldSize = WORLD_SIZE) {
     out.mobility = mobilitySum / alive;
     out.signal = signalSum / alive;
     out.bonds = bondsSum / alive;
-    // Shannon evenness over the species present (J = H / ln(S)). A shard
-    // holding a single species is a monoculture — not diverse — so it scores 0.
-    const counts = [...speciesCounts.values()];
-    if (counts.length > 1) {
-      let h = 0;
-      for (const c of counts) {
+    let distinctSpecies = 0;
+    let h = 0;
+    for (let sp = 0; sp < MAX_SPECIES; sp++) {
+      const c = _metricSpeciesCounts[sp];
+      if (c > 0) {
+        distinctSpecies++;
         const p = c / alive;
         h -= p * Math.log(p);
       }
-      out.diversity = h / Math.log(counts.length);
-    } else {
-      out.diversity = 0;
     }
+    // Shannon evenness over the species present (J = H / ln(S)). A shard
+    // holding a single species is a monoculture — not diverse — so it scores 0.
+    out.diversity = distinctSpecies > 1 ? h / Math.log(distinctSpecies) : 0;
     // Spatial entropy over the 4×4×4 occupancy grid, normalized by ln(bins).
     let e = 0;
-    for (const c of bins) {
+    for (let i = 0; i < binCount; i++) {
+      const c = _metricBins[i];
       if (c > 0) {
         const p = c / alive;
         e -= p * Math.log(p);
@@ -596,25 +830,34 @@ export function computeShardMetrics(shard, worldSize = WORLD_SIZE) {
     }
     out.exploration = e / Math.log(binCount);
   }
-  // Novelty: mean normalized genome distance vs the shard's source DNA.
+  // Novelty: mean normalized genome distance vs the shard's source DNA (cached until DNA changes).
   if (shard.dna && shard.sourceDna) {
-    const spStride = 64;
-    const spCount = Math.min(Math.max(1, shard.speciesCount || 1), 64);
-    let sum = 0;
-    for (let sp = 0; sp < spCount; sp++) {
-      const base = sp * spStride;
-      for (let p = 0; p < spStride; p++) {
-        sum += Math.abs((shard.dna[base + p] || 0) - (shard.sourceDna[base + p] || 0));
+    if (shard._noveltyDirty !== false || shard._noveltyCached === undefined) {
+      const spStride = 64;
+      const spCount = Math.min(Math.max(1, shard.speciesCount || 1), 64);
+      let sum = 0;
+      for (let sp = 0; sp < spCount; sp++) {
+        const base = sp * spStride;
+        for (let p = 0; p < spStride; p++) {
+          sum += Math.abs((shard.dna[base + p] || 0) - (shard.sourceDna[base + p] || 0));
+        }
       }
+      shard._noveltyCached = sum / (spCount * spStride * 65535);
+      shard._noveltyDirty = false;
     }
-    out.novelty = sum / (spCount * spStride * 65535);
+    out.novelty = shard._noveltyCached;
   }
   // Stability: 1 - coefficient-of-variation² of the alive window (0-1).
   const win = shard.aliveWindow && shard.aliveWindow.length ? shard.aliveWindow : [alive];
-  const mean = win.reduce((a, b) => a + b, 0) / win.length;
+  let sumWin = 0;
+  for (let i = 0; i < win.length; i++) sumWin += win[i];
+  const mean = sumWin / win.length;
   if (win.length > 1 && mean > 0) {
     let variance = 0;
-    for (const c of win) variance += (c - mean) * (c - mean);
+    for (let i = 0; i < win.length; i++) {
+      const d = win[i] - mean;
+      variance += d * d;
+    }
     variance /= win.length;
     out.stability = Math.max(0, Math.min(1, 1 - variance / (mean * mean)));
   }
@@ -634,7 +877,7 @@ export function getFitnessReport(mx) {
   const worldSize = mx.worldSize || WORLD_SIZE;
   const raw = shards.map((shard) => ({
     id: shard.id,
-    metrics: computeShardMetrics(shard, worldSize),
+    metrics: computeShardMetrics(shard, shard.worldSize || worldSize),
   }));
   const weights = (mx.config && mx.config.fitnessWeights) || MULTIPLEX_DEFAULTS.fitnessWeights;
   const modes = (mx.config && mx.config.fitnessModes) || MULTIPLEX_DEFAULTS.fitnessModes;
@@ -667,20 +910,23 @@ export function getFitnessReport(mx) {
   // with no peers (single-shard grid) has zero divergence from "others".
   // r.rawDelta feeds the avgDelta stat (mean raw divergence across shards);
   // r.metrics.delta is the min-max normalized form used by the weight.
-  for (const r of raw) {
-    let sum = 0;
+  const peerCount = raw.length;
+  if (peerCount <= 1) {
+    for (const r of raw) r.rawDelta = 0;
+  } else {
+    for (const r of raw) r.rawDelta = 0;
+    const invPeers = 1 / (peerCount - 1);
+    const invMetrics = 1 / BASE_FITNESS_METRICS.length;
     for (const key of BASE_FITNESS_METRICS) {
-      let others = 0;
-      let cnt = 0;
-      for (const o of raw) {
-        if (o === r) continue;
-        others += o.metrics[key];
-        cnt++;
+      let sumAll = 0;
+      for (let i = 0; i < peerCount; i++) sumAll += raw[i].metrics[key];
+      for (let i = 0; i < peerCount; i++) {
+        const v = raw[i].metrics[key];
+        const meanOthers = (sumAll - v) * invPeers;
+        raw[i].rawDelta += Math.abs(v - meanOthers);
       }
-      const meanOthers = cnt ? others / cnt : r.metrics[key];
-      sum += Math.abs(r.metrics[key] - meanOthers);
     }
-    r.rawDelta = sum / BASE_FITNESS_METRICS.length;
+    for (let i = 0; i < peerCount; i++) raw[i].rawDelta *= invMetrics;
   }
   {
     let min = Infinity;
@@ -837,7 +1083,7 @@ export function compareShards(mx) {
   const modes = (mx.config && mx.config.fitnessModes) || MULTIPLEX_DEFAULTS.fitnessModes;
   const raw = shards.map((shard) => ({
     id: shard.id,
-    metrics: computeShardMetrics(shard, worldSize),
+    metrics: computeShardMetrics(shard, shard.worldSize || worldSize),
   }));
   const rows = BASE_FITNESS_METRICS.map((key) => {
     const mode = modes[key] === 'min' ? 'min' : 'max';
@@ -892,11 +1138,14 @@ export function snapshotShard(shard) {
       highFlags: shard.laws ? shard.laws.highFlags[0] : 0,
       extFlags: shard.laws && shard.laws.extFlags ? shard.laws.extFlags[0] : 0,
       quadFlags: shard.laws && shard.laws.quadFlags ? shard.laws.quadFlags[0] : 0,
+      pentaFlags: shard.laws && shard.laws.pentaFlags ? shard.laws.pentaFlags[0] : 0,
     },
     prngState: shard.prng ? shard.prng.state | 0 : 0,
     count: shard.count,
     speciesCount: shard.speciesCount,
     maxCount: shard.maxCount,
+    worldSize: shard.worldSize,
+    baseWorldSize: shard.baseWorldSize,
     tick: shard.tick,
     offspring: shard.offspring || 0,
     aliveWindow: shard.aliveWindow ? shard.aliveWindow.slice() : [],
@@ -912,20 +1161,25 @@ export function restoreShard(shard, snap) {
   shard.view.set(snap.view);
   if (shard.dna && snap.dna) shard.dna.set(snap.dna);
   if (shard.sourceDna && snap.sourceDna) shard.sourceDna.set(snap.sourceDna);
+  shard._noveltyDirty = true;
   if (shard.laws && snap.laws) {
     shard.laws.lowFlags[0] = snap.laws.lowFlags;
     shard.laws.highFlags[0] = snap.laws.highFlags;
     if (shard.laws.extFlags) shard.laws.extFlags[0] = snap.laws.extFlags;
     if (shard.laws.quadFlags) shard.laws.quadFlags[0] = snap.laws.quadFlags;
+    if (shard.laws.pentaFlags) shard.laws.pentaFlags[0] = snap.laws.pentaFlags || 0;
   }
   if (shard.prng) shard.prng.state = snap.prngState | 0;
   shard.count = snap.count;
   shard.speciesCount = snap.speciesCount;
   shard.maxCount = snap.maxCount;
+  if (Number.isFinite(snap.worldSize) && snap.worldSize > 0) shard.worldSize = snap.worldSize;
+  if (Number.isFinite(snap.baseWorldSize) && snap.baseWorldSize > 0) shard.baseWorldSize = snap.baseWorldSize;
   shard.tick = snap.tick;
   shard.offspring = snap.offspring;
   shard.aliveWindow = snap.aliveWindow ? snap.aliveWindow.slice() : [];
   shard.prevAlive = snap.prevAlive;
+  shard.dirty = true;
   if (snap.worldParams) shard.worldParams = { ...snap.worldParams };
 }
 
@@ -967,15 +1221,18 @@ function recordHistory(mx, report) {
 function lightRecord(shard) {
   return {
     id: shard.id,
-    dna: Array.from(shard.dna),
+    dna: shard.dna.slice(),
     laws: {
       low: shard.laws.lowFlags[0] || 0,
       high: shard.laws.highFlags[0] || 0,
       ext: shard.laws.extFlags[0] || 0,
       quad: shard.laws.quadFlags[0] || 0,
+      penta: shard.laws.pentaFlags ? (shard.laws.pentaFlags[0] || 0) : 0,
     },
     speciesCount: shard.speciesCount || 5,
     count: shard.count || 0,
+    worldSize: shard.worldSize || WORLD_SIZE,
+    baseWorldSize: shard.baseWorldSize || WORLD_SIZE,
     worldParams: shard.worldParams ? { ...shard.worldParams } : null,
   };
 }
@@ -1062,13 +1319,17 @@ function rebuildFromRecords(mx, entry) {
     randomizePopulation: false,
     randomizeParams: false,
   };
+  const baseWs = (entry.shards[0] && entry.shards[0].baseWorldSize) || mx.baseWorldSize || WORLD_SIZE;
+  mx.baseWorldSize = baseWs;
+  mx.worldSize = computeShardWorldSize(baseWs, mx.config.populationScale);
   for (const rec of entry.shards) {
     const seed = ((mx.sourceSeed + rec.id * 104729) & 0x7fffffff) | 0;
     const prev = old[rec.id];
     const recycle = prev ? prev : null;
-    const shard = createShard(rec.id, seed, sourceFromRecord(rec), { ...spawnConfig, spawnSpecies: rec.speciesCount }, mx.populationCap, recycle);
+    const recWs = rec.worldSize || mx.worldSize;
+    const shard = createShard(rec.id, seed, sourceFromRecord(rec), { ...spawnConfig, spawnSpecies: rec.speciesCount }, mx.populationCap, recycle, recWs, rec.baseWorldSize || baseWs);
     // Reuse the DOM cell when the grid layout is unchanged.
-    if (prev) {
+    if (prev && total <= ATLAS_SHARD_THRESHOLD) {
       shard.wrapper = prev.wrapper;
       shard.canvas = prev.canvas;
       shard.renderer = prev.renderer;
@@ -1076,7 +1337,8 @@ function rebuildFromRecords(mx, entry) {
     mx.shards.push(shard);
   }
   // Tear down surplus cells from a previously larger grid.
-  for (let i = total; i < old.length; i++) {
+  const tearFrom = total > ATLAS_SHARD_THRESHOLD ? 0 : total;
+  for (let i = tearFrom; i < old.length; i++) {
     if (old[i].wrapper && old[i].wrapper.parentNode) {
       old[i].wrapper.parentNode.removeChild(old[i].wrapper);
     }
@@ -1091,7 +1353,10 @@ function rebuildFromRecords(mx, entry) {
     }
   }
   mx.selected = Math.min(mx.selected, mx.shards.length - 1);
+  mx.shardCursor = 0;
+  mx.atlasDirty = true;
   mountShards(mx);
+  maybeSyncShardPool(mx);
   if (typeof requestAnimationFrame !== 'undefined') {
     requestAnimationFrame(() => resizeMultiplex(mx));
   }
@@ -1104,6 +1369,7 @@ function sourceFromRecord(rec) {
   laws.highFlags[0] = rec.laws.high || 0;
   laws.extFlags[0] = rec.laws.ext || 0;
   laws.quadFlags[0] = rec.laws.quad || 0;
+  if (laws.pentaFlags) laws.pentaFlags[0] = rec.laws.penta || 0;
   const dna = createDNABuffer();
   dna.set(rec.dna || []);
   return {
@@ -1112,6 +1378,8 @@ function sourceFromRecord(rec) {
     dna,
     laws,
     speciesCount: rec.speciesCount || 5,
+    worldSize: rec.worldSize || WORLD_SIZE,
+    baseWorldSize: rec.baseWorldSize || WORLD_SIZE,
     worldParams: rec.worldParams ? { ...rec.worldParams } : null,
   };
 }
@@ -1122,36 +1390,159 @@ function sourceFromRecord(rec) {
  */
 export function copyShardToWorld(shard, target) {
   const count = Math.max(0, Math.min(shard.count || 0, MAX_PARTICLES));
+  const shardWs = (shard && Number.isFinite(shard.worldSize) && shard.worldSize > 0) ? shard.worldSize : WORLD_SIZE;
   target.view.fill(0);
-  if (count > 0) target.view.set(shard.view.subarray(0, count * PARTICLE_STRIDE));
+  if (count > 0) {
+    target.view.set(shard.view.subarray(0, count * PARTICLE_STRIDE));
+    if (target && Number.isFinite(target.worldSize) && target.worldSize > 0 && target.worldSize !== shardWs) {
+      const ratio = target.worldSize / shardWs;
+      for (let i = 0; i < count; i++) {
+        const b = i * PARTICLE_STRIDE;
+        target.view[b + S.POS_X] *= ratio;
+        target.view[b + S.POS_Y] *= ratio;
+        target.view[b + S.POS_Z] *= ratio;
+        target.view[b + S.TRAIL_X] *= ratio;
+        target.view[b + S.TRAIL_Y] *= ratio;
+        target.view[b + S.TRAIL_Z] *= ratio;
+      }
+    }
+  }
   if (target.dna && shard.dna) target.dna.set(shard.dna);
   if (target.laws && shard.laws) {
     target.laws.lowFlags[0] = shard.laws.lowFlags[0];
     target.laws.highFlags[0] = shard.laws.highFlags[0];
     if (target.laws.extFlags && shard.laws.extFlags) target.laws.extFlags[0] = shard.laws.extFlags[0];
     if (target.laws.quadFlags && shard.laws.quadFlags) target.laws.quadFlags[0] = shard.laws.quadFlags[0];
+    if (target.laws.pentaFlags && shard.laws.pentaFlags) target.laws.pentaFlags[0] = shard.laws.pentaFlags[0];
   }
-  return { count, speciesCount: shard.speciesCount || 5 };
+  return { count, speciesCount: shard.speciesCount || 5, worldSize: shardWs };
 }
 
-/** Render every shard to its canvas (shared camera). */
-export function renderMultiplex(mx, worldSize) {
+/** Render every shard to its canvas or shared Tile-Atlas canvas (shared camera). */
+export function renderMultiplex(mx, worldSize = WORLD_SIZE) {
   const eco = (mx.config && mx.config.renderQuality) !== 'full';
+  const fallbackWs = computeShardWorldSize(worldSize, mx.config && mx.config.populationScale);
+
+  if (mx.atlasMode && mx.atlasRenderer) {
+    renderAtlas(mx, fallbackWs, eco);
+    return;
+  }
+
   for (const shard of mx.shards) {
     if (!shard.renderer) continue;
     if (shard.count > 0) {
       // Pass the typed view (zero-copy) + eco flags for the preview canvases.
       shard.renderer.eco = eco;
-      renderFrame(shard.renderer, shard.view, shard.count, PARTICLE_STRIDE, worldSize, { eco });
+      renderFrame(shard.renderer, shard.view, shard.count, PARTICLE_STRIDE, shard.worldSize || fallbackWs, { eco });
     } else {
       const { ctx, width, height } = shard.renderer;
       ctx.clearRect(0, 0, width, height);
     }
+    shard.dirty = false;
   }
+}
+
+function renderAtlas(mx, fallbackWs, eco) {
+  const renderer = mx.atlasRenderer;
+  const { ctx, width, height } = renderer;
+  if (!ctx || width <= 0 || height <= 0) return;
+
+  const cols = Math.max(1, (mx.config && mx.config.cols) || 1);
+  const rows = Math.max(1, (mx.config && mx.config.rows) || 1);
+  const cellW = width / cols;
+  const cellH = height / rows;
+  const camSig = `${camera.x.toFixed(3)}|${camera.y.toFixed(3)}|${camera.z.toFixed(3)}|${camera.zoom.toFixed(4)}|${camera.rotX.toFixed(4)}|${camera.rotY.toFixed(4)}|${camera.ortho}|${mx.selected}|${width}|${height}`;
+  const fullRedraw = mx.atlasDirty || mx._camSig !== camSig;
+
+  if (fullRedraw) {
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#07070d';
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  const showLabels = cellW >= 26 && cellH >= 18;
+  const n = mx.shards.length;
+
+  for (let i = 0; i < n; i++) {
+    const shard = mx.shards[i];
+    if (!fullRedraw && !shard.dirty) continue;
+
+    const c = i % cols;
+    const r = Math.floor(i / cols);
+    const ox = c * cellW;
+    const oy = r * cellH;
+
+    if (!fullRedraw) {
+      ctx.fillStyle = '#07070d';
+      ctx.fillRect(ox, oy, cellW, cellH);
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ox, oy, cellW, cellH);
+    ctx.clip();
+
+    if (shard.count > 0) {
+      renderParticlesTile(
+        renderer,
+        shard.view,
+        shard.count,
+        PARTICLE_STRIDE,
+        shard.worldSize || fallbackWs,
+        ox,
+        oy,
+        cellW,
+        cellH,
+        { eco },
+      );
+    }
+
+    if (showLabels) {
+      ctx.fillStyle = i === mx.selected ? 'rgba(255,74,74,0.85)' : 'rgba(255,255,255,0.42)';
+      ctx.font = '9px monospace';
+      ctx.fillText('S' + String(i + 1).padStart(2, '0'), ox + 4, oy + 11);
+    }
+    ctx.restore();
+    shard.dirty = false;
+  }
+
+  // Crisp grid dividers + active selection border
+  if (fullRedraw || mx.shardingStats.stepped > 0) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let c = 1; c < cols; c++) {
+      const x = Math.round(c * cellW) + 0.5;
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+    }
+    for (let r = 1; r < rows; r++) {
+      const y = Math.round(r * cellH) + 0.5;
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+    }
+    ctx.stroke();
+
+    if (mx.selected >= 0 && mx.selected < n) {
+      const sc = mx.selected % cols;
+      const sr = Math.floor(mx.selected / cols);
+      ctx.strokeStyle = '#ff4a4a';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(sc * cellW + 1, sr * cellH + 1, Math.max(0, cellW - 2), Math.max(0, cellH - 2));
+    }
+  }
+
+  mx.atlasDirty = false;
+  mx._camSig = camSig;
 }
 
 /** Re-measure every shard canvas (call after layout changes). */
 export function resizeMultiplex(mx) {
+  if (mx.atlasMode && mx.atlasRenderer) {
+    resizeRenderer(mx.atlasRenderer);
+    mx.atlasDirty = true;
+    return;
+  }
   for (const shard of mx.shards) {
     if (shard.renderer) resizeRenderer(shard.renderer);
   }
@@ -1161,9 +1552,13 @@ export function resizeMultiplex(mx) {
 export function selectShard(mx, index) {
   if (!mx.shards.length) return;
   mx.selected = Math.max(0, Math.min(index, mx.shards.length - 1));
-  for (let i = 0; i < mx.shards.length; i++) {
-    if (mx.shards[i].wrapper) {
-      mx.shards[i].wrapper.classList.toggle('selected', i === mx.selected);
+  if (mx.atlasMode) {
+    mx.atlasDirty = true;
+  } else {
+    for (let i = 0; i < mx.shards.length; i++) {
+      if (mx.shards[i].wrapper) {
+        mx.shards[i].wrapper.classList.toggle('selected', i === mx.selected);
+      }
     }
   }
   if (mx.bus) mx.bus.emit('multiplex:selected', { index: mx.selected, total: mx.shards.length });
@@ -1173,29 +1568,27 @@ export function selectShard(mx, index) {
 
 function buildShards(mx, source, fromShard) {
   let { cols, rows } = mx.config;
-  cols = Math.max(1, Math.min(4, Math.round(cols) || 1));
-  rows = Math.max(1, Math.min(4, Math.round(rows) || 1));
+  cols = Math.max(1, Math.min(32, Math.round(cols) || 1));
+  rows = Math.max(1, Math.min(32, Math.round(rows) || 1));
   mx.config.cols = cols;
   mx.config.rows = rows;
   const total = Math.max(1, Math.min(MAX_SHARDS, cols * rows));
   mx.populationCap = computeShardPopulationCap(total, mx.config.populationScale);
+  const baseWs = mx.baseWorldSize || WORLD_SIZE;
+  const effWs = computeShardWorldSize(baseWs, mx.config.populationScale);
+  mx.worldSize = effWs;
 
   const old = mx.shards;
   mx.shards = [];
 
   for (let i = 0; i < total; i++) {
     const seed = ((mx.sourceSeed + i * 104729) & 0x7fffffff) | 0;
-    // Reuse the previous shard's buffers when the grid layout is unchanged —
-    // avoids allocating a fresh 1 MB SharedArrayBuffer per shard on every
-    // iterate, which churns the GC and stalls the tab under auto-iterate.
-    // The iteration source itself must keep a fresh buffer: later shards
-    // derive from its data during construction.
+    // Reuse the previous shard's buffers when the grid layout is unchanged
+    // and its compact capacity suffices for the new populationCap.
     const prev = old[i];
     const recycle = prev && prev !== source ? prev : null;
-    const shard = createShard(i, seed, source, mx.config, mx.populationCap, recycle);
-    // Reuse the DOM cell when the grid layout is unchanged so canvases,
-    // renderers, and the selection box survive iteration.
-    if (prev) {
+    const shard = createShard(i, seed, source, mx.config, mx.populationCap, recycle, effWs, baseWs);
+    if (prev && total <= ATLAS_SHARD_THRESHOLD) {
       shard.wrapper = prev.wrapper;
       shard.canvas = prev.canvas;
       shard.renderer = prev.renderer;
@@ -1203,14 +1596,16 @@ function buildShards(mx, source, fromShard) {
     mx.shards.push(shard);
   }
 
-  // Tear down surplus cells from a previously larger grid.
-  for (let i = total; i < old.length; i++) {
+  // Tear down surplus cells (or all DOM cells when transitioning to atlas mode).
+  const tearFrom = total > ATLAS_SHARD_THRESHOLD ? 0 : total;
+  for (let i = tearFrom; i < old.length; i++) {
     if (old[i].wrapper && old[i].wrapper.parentNode) {
       old[i].wrapper.parentNode.removeChild(old[i].wrapper);
     }
   }
 
   mx.selected = Math.min(mx.selected, total - 1);
+  mx.atlasDirty = true;
   mountShards(mx);
   selectShard(mx, mx.selected);
 
@@ -1221,10 +1616,12 @@ function buildShards(mx, source, fromShard) {
   void fromShard;
 }
 
-function createShard(index, seed, source, config, maxCount, recycle) {
-  const buf = recycle && recycle.buffer && recycle.view
+function createShard(index, seed, source, config, maxCount, recycle, targetWorldSize, baseWorldSize) {
+  const needed = Math.max(1, Math.min(MAX_PARTICLES, Math.max(maxCount || 1, Math.min(source.count || 0, maxCount || 1))));
+  const neededFloats = needed * PARTICLE_STRIDE;
+  const buf = recycle && recycle.buffer && recycle.view && recycle.view.length >= neededFloats
     ? { buffer: recycle.buffer, view: recycle.view }
-    : createParticleBuffer(MAX_PARTICLES, PARTICLE_STRIDE);
+    : createParticleBuffer(needed, PARTICLE_STRIDE);
   const dna = recycle && recycle.dna ? recycle.dna : createDNABuffer();
   dna.set(source.dna.subarray ? source.dna.subarray(0, dna.length) : source.dna);
 
@@ -1233,6 +1630,9 @@ function createShard(index, seed, source, config, maxCount, recycle) {
   laws.highFlags[0] = source.laws.highFlags[0];
   laws.extFlags[0] = source.laws.extFlags[0] || 0;
   laws.quadFlags[0] = source.laws.quadFlags[0] || 0;
+  if (laws.pentaFlags) {
+    laws.pentaFlags[0] = source.laws.pentaFlags ? (source.laws.pentaFlags[0] || 0) : 0;
+  }
 
   const prng = new SplitMix32(seed);
   // World params: derived from the source shard when it has them (evolutionary
@@ -1248,6 +1648,13 @@ function createShard(index, seed, source, config, maxCount, recycle) {
   // (clamped 1-5); CLONE mode inherits the source's species count.
   const spawnSpecies = Math.max(1, Math.min(5, Math.round(config.spawnSpecies) || 5));
   const fitnessWindow = Math.max(8, Math.min(128, Math.round(config.fitnessWindow) || ALIVE_WINDOW_SIZE));
+  const effBaseWs = (Number.isFinite(baseWorldSize) && baseWorldSize > 0) ? baseWorldSize : WORLD_SIZE;
+  const shardWorldSize = (Number.isFinite(targetWorldSize) && targetWorldSize > 0)
+    ? targetWorldSize
+    : computeShardWorldSize(effBaseWs, config.populationScale);
+  const srcWorldSize = (source && Number.isFinite(source.worldSize) && source.worldSize > 0)
+    ? source.worldSize
+    : WORLD_SIZE;
   const shard = {
     id: index,
     buffer: buf.buffer,
@@ -1257,6 +1664,8 @@ function createShard(index, seed, source, config, maxCount, recycle) {
     laws,
     prng,
     worldParams: { ...sourceParams },
+    worldSize: shardWorldSize,
+    baseWorldSize: effBaseWs,
     maxCount,
     count: Math.min(source.count || 0, maxCount),
     speciesCount: config.deriveMode === 'spawn' ? spawnSpecies : (source.speciesCount || 5),
@@ -1269,6 +1678,10 @@ function createShard(index, seed, source, config, maxCount, recycle) {
     canvas: null,
     wrapper: null,
     renderer: null,
+    fieldSlot: { system: null, fp: '' },
+    dirty: true,
+    _noveltyDirty: true,
+    _noveltyCached: 0,
     // Set A.3 — shards evolve species independently (silent engine: no bus
     // emissions / roster growth; fitness sees species count via metrics).
     speciation: createSpeciationEngine(null, { prng: () => prng.next() }),
@@ -1280,9 +1693,33 @@ function createShard(index, seed, source, config, maxCount, recycle) {
     shard.view.fill(0);
     if (shard.count > 0) {
       shard.view.set(source.view.subarray(0, shard.count * PARTICLE_STRIDE));
+      if (srcWorldSize !== shardWorldSize) {
+        const ratio = shardWorldSize / srcWorldSize;
+        for (let p = 0; p < shard.count; p++) {
+          const b = p * PARTICLE_STRIDE;
+          shard.view[b + S.POS_X] *= ratio;
+          shard.view[b + S.POS_Y] *= ratio;
+          shard.view[b + S.POS_Z] *= ratio;
+          shard.view[b + S.TRAIL_X] *= ratio;
+          shard.view[b + S.TRAIL_Y] *= ratio;
+          shard.view[b + S.TRAIL_Z] *= ratio;
+        }
+      }
     }
   }
   applyVariation(shard, config);
+  // Honor explicit per-shard interaction cap when configured (e.g. smooth high-N presets).
+  const maxIntOverride = Number.isFinite(config.shardMaxInteractions)
+    ? Math.round(config.shardMaxInteractions)
+    : 0;
+  if (maxIntOverride > 0 && shard.worldParams) {
+    shard.worldParams.MAX_INTERACTIONS = clampWorldParam('MAX_INTERACTIONS', maxIntOverride);
+    const curNb = shard.worldParams.NEIGHBOR_BUF || 2000;
+    shard.worldParams.NEIGHBOR_BUF = clampWorldParam(
+      'NEIGHBOR_BUF',
+      Math.min(curNb, Math.max(128, shard.worldParams.MAX_INTERACTIONS * 2)),
+    );
+  }
   shard.prevAlive = countAlive(shard);
   shard.aliveWindow = [shard.prevAlive];
   return shard;
@@ -1307,7 +1744,8 @@ function applyVariation(shard, config) {
         if (l < 32) shard.laws.lowFlags[0] ^= (1 << l);
         else if (l < 64) shard.laws.highFlags[0] ^= (1 << (l - 32));
         else if (l < 96) shard.laws.extFlags[0] ^= (1 << (l - 64));
-        else shard.laws.quadFlags[0] ^= (1 << (l - 96));
+        else if (l < 128) shard.laws.quadFlags[0] ^= (1 << (l - 96));
+        else if (shard.laws.pentaFlags) shard.laws.pentaFlags[0] ^= (1 << (l - 128));
       }
     }
   }
@@ -1327,12 +1765,14 @@ function applyVariation(shard, config) {
     }
   }
 
+  const ws = shard.worldSize || WORLD_SIZE;
   if (config.randomizePopulation && popV > 0) {
+    const jitterSpan = ws * 0.03 * v * popV;
     for (let i = 0; i < shard.count; i++) {
       const b = i * PARTICLE_STRIDE;
-      shard.view[b + S.POS_X] += (prng.next() - 0.5) * WORLD_SIZE * 0.03 * v * popV;
-      shard.view[b + S.POS_Y] += (prng.next() - 0.5) * WORLD_SIZE * 0.03 * v * popV;
-      shard.view[b + S.POS_Z] += (prng.next() - 0.5) * WORLD_SIZE * 0.03 * v * popV;
+      shard.view[b + S.POS_X] += (prng.next() - 0.5) * jitterSpan;
+      shard.view[b + S.POS_Y] += (prng.next() - 0.5) * jitterSpan;
+      shard.view[b + S.POS_Z] += (prng.next() - 0.5) * jitterSpan;
       shard.view[b + S.VEL_X] += (prng.next() - 0.5) * 0.2 * v * popV;
       shard.view[b + S.VEL_Y] += (prng.next() - 0.5) * 0.2 * v * popV;
       shard.view[b + S.VEL_Z] += (prng.next() - 0.5) * 0.2 * v * popV;
@@ -1341,11 +1781,13 @@ function applyVariation(shard, config) {
 
   // World-param variation: perturb the law-tuning knobs (relative to their
   // current value, clamped to each def's range) so shards explore different
-  // parameter regimes — not just different laws/DNA/population.
+  // parameter regimes — excluding solver-capacity/performance keys so shards
+  // cannot blow up interaction caps or turn off grid auto-tuning.
   const paramV = config.paramVariation === undefined ? 0 : aspect(config.paramVariation);
   if (config.randomizeParams !== false && paramV > 0 && shard.worldParams) {
     const keys = Object.keys(shard.worldParams);
     for (const key of keys) {
+      if (NON_VARIED_PARAM_KEYS.has(key)) continue;
       if (prng.next() < v * paramV * 0.35) {
         const cur = shard.worldParams[key];
         const span = Math.max(Math.abs(cur) * 0.5, 0.05);
@@ -1355,14 +1797,16 @@ function applyVariation(shard, config) {
   }
 }
 
-/** Fresh population for a shard (mirrors the default grid spawn). */
+/** Fresh population for a shard (mirrors the default grid spawn, scaled to shard.worldSize). */
 function spawnShardPopulation(shard) {
   shard.view.fill(0);
+  const ws = shard.worldSize || WORLD_SIZE;
+  const margin = Math.min(5, ws * 0.025);
   const species = Math.min(shard.speciesCount || 5, 64);
   // Balance species evenly when the dynamic cap is below the default spawn.
   const perSpecies = Math.max(1, Math.floor(shard.maxCount / species));
   const gridDim = Math.max(2, Math.ceil(Math.cbrt(perSpecies)));
-  const cellSize = (WORLD_SIZE - 10) / gridDim;
+  const cellSize = Math.max(1e-3, (ws - margin * 2) / gridDim);
   let idx = 0;
   for (let s = 0; s < species; s++) {
     for (let i = 0; i < perSpecies && idx < shard.maxCount; i++) {
@@ -1373,9 +1817,9 @@ function spawnShardPopulation(shard) {
       const jx = (shard.prng.next() - 0.5) * cellSize * 0.4;
       const jy = (shard.prng.next() - 0.5) * cellSize * 0.4;
       const jz = (shard.prng.next() - 0.5) * cellSize * 0.4;
-      shard.view[b + S.POS_X] = 5 + gx * cellSize + cellSize * 0.5 + jx;
-      shard.view[b + S.POS_Y] = 5 + gy * cellSize + cellSize * 0.5 + jy;
-      shard.view[b + S.POS_Z] = 5 + gz * cellSize + cellSize * 0.5 + jz;
+      shard.view[b + S.POS_X] = margin + gx * cellSize + cellSize * 0.5 + jx;
+      shard.view[b + S.POS_Y] = margin + gy * cellSize + cellSize * 0.5 + jy;
+      shard.view[b + S.POS_Z] = margin + gz * cellSize + cellSize * 0.5 + jz;
       shard.view[b + S.MASS] = 1.0 + shard.prng.next();
       shard.view[b + S.SPECIES_ID] = s;
       shard.view[b + S.ENERGY] = 50 + shard.prng.next() * 50;
@@ -1418,15 +1862,16 @@ function collectDeadSlots(shard) {
   shard.deadSlots = list;
 }
 
-/** Append offspring produced by the last solve() into this shard's buffer. */
-function spawnShardOffspring(shard) {
-  const list = drainOffspring();
+/** Write an offspring array into a shard's buffer, recycling dead slots first. */
+function writeOffspringList(shard, list) {
   for (const off of list) {
     // Recycle a fully-dead slot when one exists so shard.count tracks the
     // live population instead of climbing monotonically to maxCount.
     const dead = shard.deadSlots && shard.deadSlots.length ? shard.deadSlots.pop() : -1;
     if (dead < 0 && shard.count >= shard.maxCount) break;
-    const b = (dead >= 0 ? dead : shard.count) * PARTICLE_STRIDE;
+    const idx = dead >= 0 ? dead : shard.count;
+    if (idx * PARTICLE_STRIDE + PARTICLE_STRIDE > shard.view.length) break;
+    const b = idx * PARTICLE_STRIDE;
     shard.view[b + S.POS_X] = off.x;
     shard.view[b + S.POS_Y] = off.y;
     shard.view[b + S.POS_Z] = off.z || 0;
@@ -1452,10 +1897,10 @@ function spawnShardOffspring(shard) {
     shard.view[b + S.BOND_COUNT] = 0;
     shard.view[b + S.BOND_PARTNER_1] = -1;
     shard.view[b + S.BOND_PARTNER_2] = -1;
-      shard.view[b + S.BOND_PARTNER_3] = -1;
-      shard.view[b + S.BOND_PARTNER_4] = -1;
-      shard.view[b + S.BOND_PARTNER_5] = -1;
-      shard.view[b + S.BOND_PARTNER_6] = -1;
+    shard.view[b + S.BOND_PARTNER_3] = -1;
+    shard.view[b + S.BOND_PARTNER_4] = -1;
+    shard.view[b + S.BOND_PARTNER_5] = -1;
+    shard.view[b + S.BOND_PARTNER_6] = -1;
     shard.view[b + S.TEMPERATURE] = 0.5;
     shard.view[b + S.CHARGE] = 0;
     shard.view[b + S.ELECTRIC_ENERGY] = 0;
@@ -1478,41 +1923,84 @@ function spawnShardOffspring(shard) {
 function mountShards(mx) {
   if (!mx.container) return;
   const { cols, rows } = mx.config;
-  mx.container.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
-  mx.container.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
+  const total = mx.shards.length;
+  mx.atlasMode = total > ATLAS_SHARD_THRESHOLD;
 
-  for (const shard of mx.shards) {
-    if (shard.wrapper) continue; // reused from a previous build
+  if (mx.atlasMode) {
+    mx.container.style.gridTemplateColumns = '1fr';
+    mx.container.style.gridTemplateRows = '1fr';
+    if (!mx.atlasCanvas) {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'shard-atlas-canvas';
+      mx.container.appendChild(canvas);
+      mx.atlasCanvas = canvas;
+      mx.atlasRenderer = createRenderer(canvas, MAX_PARTICLES, { maxDpr: 1.25, eco: true });
+      initCamera(canvas, mx.worldSize || WORLD_SIZE);
 
-    const wrap = document.createElement('div');
-    wrap.className = 'shard-cell';
-    wrap.dataset.shardLabel = 'S' + String(shard.id + 1).padStart(2, '0');
-    const canvas = document.createElement('canvas');
-    canvas.className = 'shard-canvas';
-    wrap.appendChild(canvas);
-    mx.container.appendChild(wrap);
+      let downX = 0, downY = 0, downT = 0;
+      canvas.addEventListener('pointerdown', (e) => {
+        downX = e.clientX;
+        downY = e.clientY;
+        downT = performance.now();
+      });
+      canvas.addEventListener('pointerup', (e) => {
+        const dx = e.clientX - downX;
+        const dy = e.clientY - downY;
+        if (dx * dx + dy * dy < 64 && performance.now() - downT < 450) {
+          const rect = canvas.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            const c = Math.max(0, Math.min(mx.config.cols - 1, Math.floor(((e.clientX - rect.left) / rect.width) * mx.config.cols)));
+            const r = Math.max(0, Math.min(mx.config.rows - 1, Math.floor(((e.clientY - rect.top) / rect.height) * mx.config.rows)));
+            const idx = r * mx.config.cols + c;
+            if (idx < mx.shards.length) selectShard(mx, idx);
+          }
+        }
+      });
+    }
+    mx.atlasDirty = true;
+  } else {
+    if (mx.atlasCanvas && mx.atlasCanvas.parentNode) {
+      mx.atlasCanvas.parentNode.removeChild(mx.atlasCanvas);
+    }
+    mx.atlasCanvas = null;
+    mx.atlasRenderer = null;
 
-    shard.wrapper = wrap;
-    shard.canvas = canvas;
-    shard.renderer = createRenderer(canvas, MAX_PARTICLES, { maxDpr: 1.25, eco: true });
-    // The camera module keeps a single shared camera object, so gestures on
-    // any shard move every shard (and the main sim) simultaneously.
-    initCamera(canvas, WORLD_SIZE);
+    mx.container.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+    mx.container.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
 
-    // Tap = select (drag gestures are handled by the shared camera).
-    let downX = 0, downY = 0, downT = 0;
-    canvas.addEventListener('pointerdown', (e) => {
-      downX = e.clientX;
-      downY = e.clientY;
-      downT = performance.now();
-    });
-    canvas.addEventListener('pointerup', (e) => {
-      const dx = e.clientX - downX;
-      const dy = e.clientY - downY;
-      if (dx * dx + dy * dy < 64 && performance.now() - downT < 450) {
-        selectShard(mx, shard.id);
-      }
-    });
+    for (const shard of mx.shards) {
+      if (shard.wrapper) continue; // reused from a previous build
+
+      const wrap = document.createElement('div');
+      wrap.className = 'shard-cell';
+      wrap.dataset.shardLabel = 'S' + String(shard.id + 1).padStart(2, '0');
+      const canvas = document.createElement('canvas');
+      canvas.className = 'shard-canvas';
+      wrap.appendChild(canvas);
+      mx.container.appendChild(wrap);
+
+      shard.wrapper = wrap;
+      shard.canvas = canvas;
+      shard.renderer = createRenderer(canvas, Math.max(1, shard.maxCount), { maxDpr: 1.25, eco: true });
+      // The camera module keeps a single shared camera object, so gestures on
+      // any shard move every shard (and the main sim) simultaneously.
+      initCamera(canvas, shard.worldSize || mx.worldSize || WORLD_SIZE);
+
+      // Tap = select (drag gestures are handled by the shared camera).
+      let downX = 0, downY = 0, downT = 0;
+      canvas.addEventListener('pointerdown', (e) => {
+        downX = e.clientX;
+        downY = e.clientY;
+        downT = performance.now();
+      });
+      canvas.addEventListener('pointerup', (e) => {
+        const dx = e.clientX - downX;
+        const dy = e.clientY - downY;
+        if (dx * dx + dy * dy < 64 && performance.now() - downT < 450) {
+          selectShard(mx, shard.id);
+        }
+      });
+    }
   }
 
   if (!mx.onResize) {

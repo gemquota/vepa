@@ -20,15 +20,15 @@ function nanGuard(v) {
  * TIDE — long-range tidal pull on i toward j, ∝ massJ * k / dist.
  * Not inverse-square: reaches much farther than gravity.
  */
-function applyTide(view, iBase, jBase, dx, dy, dz, dist, k) {
+function applyTide(view, iBase, jBase, dx, dy, dz, dist, k, out) {
   const massJ = nanGuard(view[jBase + S.MASS]);
   const mag = (massJ * k) / dist;
   const invDist = 1 / dist;
-  return {
-    ax: clamp(nanGuard(dx * invDist * mag), -50, 50),
-    ay: clamp(nanGuard(dy * invDist * mag), -50, 50),
-    az: clamp(nanGuard(dz * invDist * mag), -50, 50),
-  };
+  const ax = clamp(nanGuard(dx * invDist * mag), -50, 50);
+  const ay = clamp(nanGuard(dy * invDist * mag), -50, 50);
+  const az = clamp(nanGuard(dz * invDist * mag), -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**
@@ -37,7 +37,7 @@ function applyTide(view, iBase, jBase, dx, dy, dz, dist, k) {
  * real friction dissipates motion as temperature. Higher viscosity = more
  * damping (and more heating).
  */
-function applyFriction(view, iBase, k) {
+function applyFriction(view, iBase, k, out) {
   const vx = nanGuard(view[iBase + S.VEL_X]);
   const vy = nanGuard(view[iBase + S.VEL_Y]);
   const vz = nanGuard(view[iBase + S.VEL_Z]);
@@ -48,18 +48,18 @@ function applyFriction(view, iBase, k) {
   if (speed > 1e-6) {
     view[iBase + S.TEMPERATURE] = Math.min(1, (view[iBase + S.TEMPERATURE] || 0) + speed * damp * 0.5);
   }
-  return {
-    ax: clamp(-vx * damp, -50, 50),
-    ay: clamp(-vy * damp, -50, 50),
-    az: clamp(-vz * damp, -50, 50),
-  };
+  const ax = clamp(-vx * damp, -50, 50);
+  const ay = clamp(-vy * damp, -50, 50);
+  const az = clamp(-vz * damp, -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**
  * HORIZON — bounded event-horizon repulsion/absorption proxy. Massive bodies
  * create a capture radius; particles inside it receive an inward acceleration.
  */
-function applyHorizon(view, iBase, jBase, dx, dy, dz, dist, k) {
+function applyHorizon(view, iBase, jBase, dx, dy, dz, dist, k, out) {
   const massJ = Math.max(0, nanGuard(view[jBase + S.MASS]));
   const radiusJ = Math.max(0.01, nanGuard(view[jBase + S.RADIUS]));
   const horizon = radiusJ + Math.sqrt(massJ) * 0.5;
@@ -67,44 +67,52 @@ function applyHorizon(view, iBase, jBase, dx, dy, dz, dist, k) {
   const falloff = Math.max(0, 1 - dist / (horizon * 4));
   const mag = Math.min(50, k * massJ * falloff * falloff / Math.max(dist, 0.1));
   const invDist = 1 / dist;
-  return {
-    ax: clamp(nanGuard(dx * invDist * mag), -50, 50),
-    ay: clamp(nanGuard(dy * invDist * mag), -50, 50),
-    az: clamp(nanGuard(dz * invDist * mag), -50, 50),
-  };
+  const ax = clamp(nanGuard(dx * invDist * mag), -50, 50);
+  const ay = clamp(nanGuard(dy * invDist * mag), -50, 50);
+  const az = clamp(nanGuard(dz * invDist * mag), -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** Radiation pressure — outward momentum transfer from radiant/energetic bodies. */
-function applyRadiationPressure(view, iBase, jBase, dx, dy, dz, dist, k) {
+function applyRadiationPressure(view, iBase, jBase, dx, dy, dz, dist, k, out) {
   if (dist <= 0) return null;
   const energy = Math.max(0, nanGuard(view[jBase + S.ENERGY])) +
     Math.max(0, nanGuard(view[jBase + S.ELECTRIC_ENERGY])) +
     Math.max(0, nanGuard(view[jBase + S.STORED_ENERGY]));
   const mag = Math.min(50, k * energy / Math.max(1, dist * dist));
   const invDist = 1 / dist;
-  return {
-    ax: clamp(nanGuard(-dx * invDist * mag), -50, 50),
-    ay: clamp(nanGuard(-dy * invDist * mag), -50, 50),
-    az: clamp(nanGuard(-dz * invDist * mag), -50, 50),
-  };
+  const ax = clamp(nanGuard(-dx * invDist * mag), -50, 50);
+  const ay = clamp(nanGuard(-dy * invDist * mag), -50, 50);
+  const az = clamp(nanGuard(-dz * invDist * mag), -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** Mass inertia — applies a bounded inertial resistance to acceleration. */
-function applyMassInertia(view, iBase, ax, ay, az, k) {
+function applyMassInertia(view, iBase, ax, ay, az, k, out) {
   const mass = Math.max(0.001, nanGuard(view[iBase + S.MASS]));
   const scale = 1 / (1 + Math.max(0, k) * mass);
+  if (out) { out.ax = ax * scale; out.ay = ay * scale; out.az = az * scale; return out; }
   return { ax: ax * scale, ay: ay * scale, az: az * scale };
 }
 
 /** FIELD — central field gradient, distinct from electromagnetism's electric field. */
-function applyField(view, iBase, cx, cy, cz, k) {
+function applyField(view, iBase, cx, cy, cz, k, out) {
   const dx = cx - nanGuard(view[iBase + S.POS_X]);
   const dy = cy - nanGuard(view[iBase + S.POS_Y]);
   const dz = cz - nanGuard(view[iBase + S.POS_Z]);
   const dist = Math.hypot(dx, dy, dz);
-  if (dist <= 0) return { ax: 0, ay: 0, az: 0 };
+  if (dist <= 0) {
+    if (out) { out.ax = 0; out.ay = 0; out.az = 0; return out; }
+    return { ax: 0, ay: 0, az: 0 };
+  }
   const mag = Math.min(50, Math.max(0, k) * Math.min(dist, 100) / 100);
-  return { ax: dx / dist * mag, ay: dy / dist * mag, az: dz / dist * mag };
+  const fax = (dx / dist) * mag;
+  const fay = (dy / dist) * mag;
+  const faz = (dz / dist) * mag;
+  if (out) { out.ax = fax; out.ay = fay; out.az = faz; return out; }
+  return { ax: fax, ay: fay, az: faz };
 }
 
 /**
@@ -112,7 +120,7 @@ function applyField(view, iBase, cx, cy, cz, k) {
  * from j along the normal; magnitude ∝ overlap * k / (combined mass) so light
  * particles bounce harder.
  */
-function applyElasticity(view, iBase, jBase, dx, dy, dz, dist, k) {
+function applyElasticity(view, iBase, jBase, dx, dy, dz, dist, k, out) {
   const rI = view[iBase + S.RADIUS];
   const rJ = view[jBase + S.RADIUS];
   const overlap = rI + rJ - dist;
@@ -124,11 +132,11 @@ function applyElasticity(view, iBase, jBase, dx, dy, dz, dist, k) {
   const restRaw = view[iBase + S.DNA_CACHE_START + D.ELASTICITY];
   const rest = Number.isFinite(restRaw) ? restRaw : 0.5;
   const mag = (overlap * k * rest) / (mI + mJ);
-  return {
-    ax: clamp(nanGuard((-dx / dist) * mag), -50, 50),
-    ay: clamp(nanGuard((-dy / dist) * mag), -50, 50),
-    az: clamp(nanGuard((-dz / dist) * mag), -50, 50),
-  };
+  const ax = clamp(nanGuard((-dx / dist) * mag), -50, 50);
+  const ay = clamp(nanGuard((-dy / dist) * mag), -50, 50);
+  const az = clamp(nanGuard((-dz / dist) * mag), -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**
@@ -136,7 +144,7 @@ function applyElasticity(view, iBase, jBase, dx, dy, dz, dist, k) {
  * perpendicular to the current velocity (or a random axis when nearly at
  * rest) and scales it by k.
  */
-function applyTurbulence(view, iBase, k, prng) {
+function applyTurbulence(view, iBase, k, prng, out) {
   const vx = view[iBase + S.VEL_X];
   const vy = view[iBase + S.VEL_Y];
   const vz = view[iBase + S.VEL_Z];
@@ -164,39 +172,38 @@ function applyTurbulence(view, iBase, k, prng) {
     ny /= len;
     nz /= len;
   }
-  return {
-    ax: clamp(nanGuard(nx * k), -50, 50),
-    ay: clamp(nanGuard(ny * k), -50, 50),
-    az: clamp(nanGuard(nz * k), -50, 50),
-  };
+  const ax = clamp(nanGuard(nx * k), -50, 50);
+  const ay = clamp(nanGuard(ny * k), -50, 50);
+  const az = clamp(nanGuard(nz * k), -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**
  * CENTRIPETAL — harmonic pull toward (cx, cy, cz), ∝ distance.
  */
-function applyCentripetal(view, iBase, cx, cy, cz, k) {
+function applyCentripetal(view, iBase, cx, cy, cz, k, out) {
   const px = view[iBase + S.POS_X];
   const py = view[iBase + S.POS_Y];
   const pz = view[iBase + S.POS_Z];
-  return {
-    ax: clamp(nanGuard((cx - px) * k), -50, 50),
-    ay: clamp(nanGuard((cy - py) * k), -50, 50),
-    az: clamp(nanGuard((cz - pz) * k), -50, 50),
-  };
+  const ax = clamp(nanGuard((cx - px) * k), -50, 50);
+  const ay = clamp(nanGuard((cy - py) * k), -50, 50);
+  const az = clamp(nanGuard((cz - pz) * k), -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**
  * ROTATION — tangential force around the vertical axis through (cx, cy, cz):
  * rotate the (x, y) offset vector by 90° and scale by k.
  */
-function applyRotation(view, iBase, cx, cy, cz, k) {
+function applyRotation(view, iBase, cx, cy, cz, k, out) {
   const ox = view[iBase + S.POS_X] - cx;
   const oy = view[iBase + S.POS_Y] - cy;
-  return {
-    ax: clamp(nanGuard(-oy * k), -50, 50),
-    ay: clamp(nanGuard(ox * k), -50, 50),
-    az: 0,
-  };
+  const ax = clamp(nanGuard(-oy * k), -50, 50);
+  const ay = clamp(nanGuard(ox * k), -50, 50);
+  if (out) { out.ax = ax; out.ay = ay; out.az = 0; return out; }
+  return { ax, ay, az: 0 };
 }
 export {
   applyTide, applyFriction, applyElasticity, applyTurbulence,

@@ -118,50 +118,68 @@ function rgbToHsl(r, g, b) {
     }
     return { h: ((h % 360) + 360) % 360, s: clamp(s, 0, 1), l: clamp(l, 0, 1) };
 }
-export function computeColor(particleBuffer, speciesId, particleIndex, stride) {
+export function computeColorInto(particleBuffer, speciesId, particleIndex, stride, out) {
     // Accept either a raw ArrayBuffer or an existing Float32Array view (hot path)
     const view = particleBuffer instanceof Float32Array ? particleBuffer : new Float32Array(particleBuffer);
     const base = particleIndex * stride;
 
     // Read per-particle stored species color (set at spawn from profile)
-    const baseR = view[base + STRIDE_INDEXES.COLOR_R];  // 0..255
-    const baseG = view[base + STRIDE_INDEXES.COLOR_G];
-    const baseB = view[base + STRIDE_INDEXES.COLOR_B];
+    const rN = view[base + STRIDE_INDEXES.COLOR_R] / 255;
+    const gN = view[base + STRIDE_INDEXES.COLOR_G] / 255;
+    const bN = view[base + STRIDE_INDEXES.COLOR_B] / 255;
 
     // Read DNA parameters for modulation
-    const polarity = readDNAParam(view, base, DNA_INDEXES.POLARITY);     // -1..1
-    const alphaDNA = readDNAParam(view, base, DNA_INDEXES.ALPHA);        // 0..1
-    const symmetry = readDNAParam(view, base, DNA_INDEXES.SYMMETRY);     // -1..1
+    const polarity = view[base + STRIDE_INDEXES.DNA_CACHE_START + DNA_INDEXES.POLARITY];
+    const alphaDNA = view[base + STRIDE_INDEXES.DNA_CACHE_START + DNA_INDEXES.ALPHA];
+    const symmetry = view[base + STRIDE_INDEXES.DNA_CACHE_START + DNA_INDEXES.SYMMETRY];
 
     // Read runtime state
-    const energy = view[base + STRIDE_INDEXES.ENERGY];   // 0..200
-    const age    = view[base + STRIDE_INDEXES.AGE];       // frames
+    const energy = view[base + STRIDE_INDEXES.ENERGY];
+    const age    = view[base + STRIDE_INDEXES.AGE];
 
-    // Convert stored RGB to HSL for modulation
-    const { h: baseHue, s: baseSat, l: baseLit } = rgbToHsl(baseR, baseG, baseB);
+    // Inline RGB -> HSL without allocating { h, s, l }
+    const max = rN > gN ? (rN > bN ? rN : bN) : (gN > bN ? gN : bN);
+    const min = rN < gN ? (rN < bN ? rN : bN) : (gN < bN ? gN : bN);
+    let baseHue = 0;
+    let baseSat = 0;
+    const baseLit = clamp((max + min) * 0.5, 0, 1);
+    if (max !== min) {
+        const d = max - min;
+        baseSat = clamp(baseLit > 0.5 ? d / (2 - max - min) : d / (max + min), 0, 1);
+        if (max === rN) baseHue = ((gN - bN) / d + (gN < bN ? 6 : 0)) * 60;
+        else if (max === gN) baseHue = ((bN - rN) / d + 2) * 60;
+        else baseHue = ((rN - gN) / d + 4) * 60;
+        baseHue = ((baseHue % 360) + 360) % 360;
+    }
 
     // Hue shift from polarity (-1..1 shifts hue by up to ±40°)
-    let hue = (baseHue + polarity * 40 + 360) % 360;
+    const hue = (baseHue + polarity * 40 + 360) % 360;
 
-    // Saturation: ALPHA DNA modulates base saturation [0.5x .. 1.5x]
-    let sat = clamp(baseSat * (0.5 + alphaDNA), 0.1, 1.0);
-
-    // Lightness: SYMMETRY DNA modulates base [0.7x .. 1.3x]
-    let lit = clamp(baseLit * (0.7 + symmetry * 0.3), 0.1, 0.85);
-
-    // Energy boost: higher energy → brighter (up to +0.10 lightness)
+    // Saturation & lightness with energy/age boosts
     const energyFactor = clamp(energy / 200, 0, 1);
-    lit += energyFactor * 0.10;
-
-    // Age saturation boost: mature particles → more vivid
     const ageFactor = clamp(age / 1000, 0, 1);
-    sat += ageFactor * 0.15;
+    const sat = clamp(clamp(baseSat * (0.5 + alphaDNA), 0.1, 1.0) + ageFactor * 0.15, 0, 1);
+    const lit = clamp(clamp(baseLit * (0.7 + symmetry * 0.3), 0.1, 0.85) + energyFactor * 0.10, 0, 0.85);
 
-    // Clamp final values
-    sat = clamp(sat, 0, 1);
-    lit = clamp(lit, 0, 0.85);
+    // Inline HSL -> RGB into `out` without allocating
+    const c = (1 - Math.abs(2 * lit - 1)) * sat;
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+    const m = lit - c * 0.5;
+    let r1, g1, b1;
+    if (hue < 60)       { r1 = c; g1 = x; b1 = 0; }
+    else if (hue < 120) { r1 = x; g1 = c; b1 = 0; }
+    else if (hue < 180) { r1 = 0; g1 = c; b1 = x; }
+    else if (hue < 240) { r1 = 0; g1 = x; b1 = c; }
+    else if (hue < 300) { r1 = x; g1 = 0; b1 = c; }
+    else                { r1 = c; g1 = 0; b1 = x; }
+    out.r = Math.round((r1 + m) * 255);
+    out.g = Math.round((g1 + m) * 255);
+    out.b = Math.round((b1 + m) * 255);
+    return out;
+}
 
-    return hslToRgb(hue, sat, lit);
+export function computeColor(particleBuffer, speciesId, particleIndex, stride) {
+    return computeColorInto(particleBuffer, speciesId, particleIndex, stride, { r: 0, g: 0, b: 0 });
 }
 
 /**

@@ -2025,12 +2025,18 @@ body {
   border-color: var(--accent-red);
   box-shadow: 0 0 14px rgba(255,74,74,0.55), inset 0 0 22px rgba(255,74,74,0.10);
 }
-.shard-canvas {
+.shard-canvas,
+.shard-atlas-canvas {
   width: 100%;
   height: 100%;
   display: block;
   touch-action: none;
   cursor: crosshair;
+}
+.shard-atlas-canvas {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #07070d;
 }
 
 /* Bottom multiplex controls bar (all settings live in the setup screen) */
@@ -2347,6 +2353,15 @@ body {
   flex-wrap: wrap;
   gap: 4px;
   justify-content: center;
+  max-height: 54px;
+  overflow-y: auto;
+}
+.mpx-grid-more {
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  align-self: center;
+  padding: 2px 4px;
 }
 .mpx-metric-chip {
   background: rgba(255,255,255,0.04);
@@ -2451,6 +2466,28 @@ body {
   color: var(--accent-red);
   font-size: 10px;
   letter-spacing: 1px;
+}
+.mpx-grid-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+.mpx-grid-preset {
+  background: rgba(255,255,255,0.04);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 1px;
+  padding: 3px 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.mpx-grid-preset:hover {
+  border-color: var(--accent-red);
+  color: var(--accent-red);
 }
 .chaos-check,
 .chaos-radio {
@@ -3038,3 +3075,162 @@ body {
     border-radius: 0;
     padding: 14px 26px 22px;
 }
+
+/* ── Multiplex presets strip (setup modal) & long-press preset picker ── */
+.mpx-modal-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.mpx-modal-preset-btn {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 1px;
+    padding: 5px 9px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.mpx-modal-preset-btn.featured {
+    border-color: rgba(255,215,0,0.55);
+    color: var(--accent-gold);
+}
+.mpx-modal-preset-btn:hover,
+.mpx-modal-preset-btn.active {
+    border-color: var(--accent-red);
+    color: var(--accent-red);
+    background: rgba(255,74,74,0.12);
+}
+
+#mpx-preset-menu {
+    position: fixed;
+    inset: 0;
+    z-index: 115;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0,0,0,0.74);
+    padding: 16px;
+}
+#mpx-preset-menu.open { display: flex; }
+.mpx-preset-panel {
+    width: 480px;
+    max-width: 95vw;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    background: rgba(8,8,16,0.98);
+    border: 1px solid var(--accent-red);
+    border-radius: 10px;
+    padding: 16px;
+    font-family: var(--font-mono);
+    box-shadow: 0 12px 44px rgba(0,0,0,0.85), 0 0 26px rgba(255,74,74,0.22);
+}
+.mpx-preset-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+}
+.mpx-preset-title {
+    color: var(--accent-red);
+    font-size: 14px;
+    font-weight: bold;
+    letter-spacing: 3px;
+}
+.mpx-preset-sub {
+    color: var(--text-dim);
+    font-size: 9px;
+    letter-spacing: 0.5px;
+    margin-top: 4px;
+}
+.mpx-preset-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 0;
+}
+.mpx-preset-card {
+    background: rgba(255,255,255,0.03);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+.mpx-preset-card.featured {
+    border-color: rgba(255,215,0,0.55);
+    background: rgba(255,215,0,0.05);
+}
+.mpx-preset-card:hover {
+    border-color: var(--accent-red);
+    background: rgba(255,74,74,0.09);
+}
+.mpx-preset-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.mpx-preset-name {
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 1.5px;
+}
+.mpx-preset-card.featured .mpx-preset-name {
+    color: var(--accent-gold);
+}
+.mpx-preset-badge {
+    margin-left: auto;
+    color: var(--accent-red);
+    font-size: 9px;
+    letter-spacing: 1px;
+}
+.mpx-preset-edit {
+    background: rgba(255,255,255,0.05);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    padding: 2px 6px;
+    cursor: pointer;
+}
+.mpx-preset-edit:hover {
+    border-color: var(--accent-gold);
+    color: var(--accent-gold);
+}
+.mpx-preset-tagline {
+    color: var(--text-dim);
+    font-size: 9px;
+    line-height: 1.4;
+    margin-top: 4px;
+}
+.mpx-preset-specs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 7px;
+}
+.mpx-preset-spec {
+    font-size: 8px;
+    letter-spacing: 1px;
+    color: var(--text-secondary);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 3px;
+    padding: 2px 5px;
+}
+.mpx-preset-footer {
+    display: flex;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+}
+.mpx-preset-footer .mpx-action { flex: 1; }
+

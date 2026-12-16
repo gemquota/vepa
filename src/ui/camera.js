@@ -237,47 +237,56 @@ function doPinchRotate() {
   ptr.panCenterY = centerY;
 }
 
+let _cachedRotY = NaN, _cosY = 1, _sinY = 0;
+let _cachedRotX = NaN, _cosX = 1, _sinX = 0;
+
+/**
+ * Apply camera transform into a reusable { sx, sy, sr } object (zero allocation).
+ */
+export function projectPointInto(x, y, z, worldSize, width, height, out) {
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const scale = (width < height ? width : height) / worldSize;
+  const halfWorld = worldSize * 0.5;
+
+  // Center the world at origin, then move the camera target to origin
+  const px = x - halfWorld - camera.x;
+  const py = y - halfWorld - camera.y;
+  const pz = z - halfWorld - camera.z;
+
+  if (camera.rotY !== _cachedRotY) {
+    _cachedRotY = camera.rotY;
+    _cosY = Math.cos(_cachedRotY);
+    _sinY = Math.sin(_cachedRotY);
+  }
+  const rx1 = px * _cosY - pz * _sinY;
+  const rz1 = px * _sinY + pz * _cosY;
+
+  if (camera.rotX !== _cachedRotX) {
+    _cachedRotX = camera.rotX;
+    _cosX = Math.cos(_cachedRotX);
+    _sinX = Math.sin(_cachedRotX);
+  }
+  const ry2 = py * _cosX - rz1 * _sinX;
+  const rz2 = py * _sinX + rz1 * _cosX;
+
+  const focal = camera.focalLength;
+  const depthPx = rz2 * scale * PERSPECTIVE_STRENGTH;
+  const persp = focal / (focal + depthPx);
+  const effPersp = persp + (1.0 - persp) * camera.ortho;
+  const zoomedEff = scale * camera.zoom * effPersp;
+  out.sx = cx + rx1 * zoomedEff;
+  out.sy = cy + ry2 * zoomedEff;
+  out.sr = effPersp * camera.zoom;
+  return out;
+}
+
 /**
  * Apply camera transform to a world-space point.
  * Returns { sx, sy, sr } screen-space position and radius scale.
  */
 export function projectPoint(x, y, z, worldSize, width, height) {
-  const cx = width * 0.5;
-  const cy = height * 0.5;
-  const scale = Math.min(width, height) / worldSize;
-  const halfWorld = worldSize * 0.5;
-
-  // Center the world at origin, then move the camera target to origin
-  let px = x - halfWorld - camera.x;
-  let py = y - halfWorld - camera.y;
-  let pz = z - halfWorld - camera.z;
-
-  // Rotate around Y axis (horizontal orbit) — orbits the camera target
-  const cosY = Math.cos(camera.rotY);
-  const sinY = Math.sin(camera.rotY);
-  const rx1 = px * cosY - pz * sinY;
-  const rz1 = px * sinY + pz * cosY;
-  const ry1 = py;
-
-  // Rotate around X axis (vertical orbit)
-  const cosX = Math.cos(camera.rotX);
-  const sinX = Math.sin(camera.rotX);
-  const rx2 = rx1;
-  const ry2 = ry1 * cosX - rz1 * sinX;
-  const rz2 = ry1 * sinX + rz1 * cosX;
-
-  // Perspective projection (blended toward orthographic by camera.ortho).
-  // Depth is normalized to pixel space (world units × px/unit) so perspective
-  // strength is stable across world sizes and zoom levels — no stretching.
-  const focal = camera.focalLength;
-  const depthPx = rz2 * scale * PERSPECTIVE_STRENGTH;
-  const persp = focal / (focal + depthPx);
-  const effPersp = persp + (1.0 - persp) * camera.ortho;
-  const screenX = cx + (rx2 * scale * camera.zoom) * effPersp;
-  const screenY = cy + (ry2 * scale * camera.zoom) * effPersp;
-  const radiusScale = effPersp * camera.zoom;
-
-  return { sx: screenX, sy: screenY, sr: radiusScale };
+  return projectPointInto(x, y, z, worldSize, width, height, { sx: 0, sy: 0, sr: 0 });
 }
 
 /**

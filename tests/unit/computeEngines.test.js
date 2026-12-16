@@ -1,5 +1,5 @@
 import { describe, expect, it, afterEach } from 'vitest';
-import { gpuComputeForcesSync } from '../../src/physics/gpuCompute.js';
+import { gpuComputeForces, gpuComputeForcesSync } from '../../src/physics/gpuCompute.js';
 import { fmmGravity } from '../../src/physics/fmm.js';
 import { solve } from '../../src/physics/solver.js';
 import { createLawState, set as lawSet } from '../../src/state/lawState.js';
@@ -24,6 +24,67 @@ function cloud(count) {
   return view;
 }
 
+function makeMockGPU() {
+  globalThis.GPUBufferUsage = globalThis.GPUBufferUsage || {
+    STORAGE: 1, COPY_SRC: 2, COPY_DST: 4, MAP_READ: 8, UNIFORM: 16,
+  };
+  globalThis.GPUMapMode = globalThis.GPUMapMode || { READ: 1 };
+  let createdBuffers = 0;
+  let destroyedBuffers = 0;
+  let uniformCopy = null;
+  const storageBuffers = [];
+  const readBuffers = [];
+  const device = {
+    createBuffer({ size, usage }) {
+      createdBuffers++;
+      const backing = new ArrayBuffer(size);
+      const buf = {
+        size,
+        usage,
+        destroyed: false,
+        _backing: backing,
+        destroy() { this.destroyed = true; destroyedBuffers++; },
+        async mapAsync() {},
+        getMappedRange(off = 0, len = size) { return backing.slice(off, off + len); },
+        unmap() {},
+      };
+      if (usage & globalThis.GPUBufferUsage.MAP_READ) readBuffers.push(buf);
+      else if (usage & globalThis.GPUBufferUsage.STORAGE) storageBuffers.push(buf);
+      return buf;
+    },
+    createBindGroup({ entries }) {
+      return { entries };
+    },
+    createCommandEncoder() {
+      let copyIdx = 0;
+      const expectedVals = [16384, -8192, 32768];
+      return {
+        beginComputePass() {
+          return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} };
+        },
+        copyBufferToBuffer(src, srcOff, dst) {
+          new Int32Array(dst._backing).fill(expectedVals[copyIdx++] || 0);
+        },
+        finish() { return {}; },
+      };
+    },
+    queue: {
+      writeBuffer(buf, dstOffset, src) {
+        if (buf.usage & globalThis.GPUBufferUsage.UNIFORM) {
+          const bytes = src instanceof ArrayBuffer ? src : src.buffer;
+          uniformCopy = bytes.slice(0);
+        }
+      },
+      submit() {},
+    },
+  };
+  const pipeline = { getBindGroupLayout: () => ({}) };
+  return {
+    gpu: { device, pipeline },
+    stats: () => ({ createdBuffers, destroyedBuffers, uniformCopy, readBuffers, storageBuffers }),
+  };
+}
+
 afterEach(() => {
   runtimeConfig.gravEngine = 'exact';
   runtimeConfig.computeEngine = 'cpu';
@@ -41,6 +102,31 @@ describe('compute engine fallbacks', () => {
     for (const values of [a.fx, a.fy, a.fz]) {
       expect(values.every(Number.isFinite)).toBe(true);
     }
+  });
+
+  it('packs u32 uniform counts and reuses pooled GPU buffers across dispatches', async () => {
+    const { gpu, stats } = makeMockGPU();
+    const view = cloud(4);
+    const pairs = [{ i: 0, j: 1 }, { i: 1, j: 2 }, { i: 2, j: 3 }];
+    const params = { worldSize: 1200, G: 0.75, softening: 0.25, maxForce: 40 };
+
+    const res1 = await gpuComputeForces(gpu, view, 4, pairs, params);
+    const s1 = stats();
+    expect(s1.createdBuffers).toBe(9);
+    expect(s1.destroyedBuffers).toBe(0);
+    const u32 = new Uint32Array(s1.uniformCopy, 0, 2);
+    const f32 = new Float32Array(s1.uniformCopy, 8, 4);
+    expect(Array.from(u32)).toEqual([4, 3]);
+    expect(Array.from(f32)).toEqual([1200, 0.75, 0.25, 40]);
+    expect(res1.fx[0]).toBeCloseTo(1.0, 5);
+    expect(res1.fy[0]).toBeCloseTo(-0.5, 5);
+    expect(res1.fz[0]).toBeCloseTo(2.0, 5);
+
+    // Second dispatch at same capacity allocates zero new GPUBuffers
+    await gpuComputeForces(gpu, view, 4, pairs, params);
+    const s2 = stats();
+    expect(s2.createdBuffers).toBe(9);
+    expect(s2.destroyedBuffers).toBe(0);
   });
 });
 

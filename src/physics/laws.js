@@ -32,6 +32,20 @@ const BOND_SLOTS = [
   S.BOND_PARTNER_4, S.BOND_PARTNER_5, S.BOND_PARTNER_6,
 ];
 
+const DNA_MIN = new Float64Array(DNA_COUNT);
+const DNA_MAX = new Float64Array(DNA_COUNT);
+const DNA_SCALE = new Float64Array(DNA_COUNT);
+const DNA_INV_SPAN = new Float64Array(DNA_COUNT);
+for (let i = 0; i < DNA_COUNT; i++) {
+  const r = i < DNA_RANGES.length ? DNA_RANGES[i] : null;
+  const lo = r ? r.min : 0;
+  const hi = r ? r.max : 1;
+  DNA_MIN[i] = lo;
+  DNA_MAX[i] = hi;
+  DNA_SCALE[i] = (hi - lo) / 65535;
+  DNA_INV_SPAN[i] = (hi !== lo) ? 65535 / (hi - lo) : 0;
+}
+
 /**
  * Read a species genome param (DNA buffer, 64×64 Uint16) as a float.
  * Genetics params 42-47 live only in the species genome, not the stride cache.
@@ -39,36 +53,36 @@ const BOND_SLOTS = [
 function readSpeciesDNAParam(buf, sp, idx) {
   if (!buf) return 0;
   const raw = buf[sp * 64 + idx];
-  if (idx < DNA_RANGES.length) {
-    const { min, max } = DNA_RANGES[idx];
-    return min + (raw / 65535) * (max - min);
-  }
+  if (idx < DNA_COUNT) return DNA_MIN[idx] + raw * DNA_SCALE[idx];
   return raw / 65535;
 }
 
 /** Write a float back into the species genome (quantized to uint16). */
 function writeSpeciesDNAParam(buf, sp, idx, value) {
   if (!buf) return;
-  const r = DNA_RANGES[idx] || { min: -1, max: 1 };
-  const clamped = Math.max(r.min, Math.min(r.max, value));
-  const normalized = (clamped - r.min) / (r.max - r.min);
-  buf[sp * 64 + idx] = Math.round(normalized * 65535);
+  const lo = idx < DNA_COUNT ? DNA_MIN[idx] : -1;
+  const hi = idx < DNA_COUNT ? DNA_MAX[idx] : 1;
+  const clamped = value < lo ? lo : value > hi ? hi : value;
+  const scale = idx < DNA_COUNT ? DNA_INV_SPAN[idx] : 65535 / 2;
+  buf[sp * 64 + idx] = Math.round((clamped - lo) * scale);
 }
 
-/** HSL → RGB (0-1 channels) — used by PHENOTYPE gene expression. */
-function hslToRgb(h, s, l) {
+/** HSL → RGB (0-255 channels) written directly into particle buffer (allocation-free). */
+function hslToRgbInto255(h, s, l, view, base) {
   const c = (1 - Math.abs(2 * l - 1)) * s;
   const hp = (((h % 360) + 360) % 360) / 60;
   const x = c * (1 - Math.abs((hp % 2) - 1));
   let r = 0, g = 0, b = 0;
-  if (hp < 1) [r, g, b] = [c, x, 0];
-  else if (hp < 2) [r, g, b] = [x, c, 0];
-  else if (hp < 3) [r, g, b] = [0, c, x];
-  else if (hp < 4) [r, g, b] = [0, x, c];
-  else if (hp < 5) [r, g, b] = [x, 0, c];
-  else [r, g, b] = [c, 0, x];
-  const m = l - c / 2;
-  return [r + m, g + m, b + m];
+  if (hp < 1) { r = c; g = x; }
+  else if (hp < 2) { r = x; g = c; }
+  else if (hp < 3) { g = c; b = x; }
+  else if (hp < 4) { g = x; b = c; }
+  else if (hp < 5) { r = x; b = c; }
+  else { r = c; b = x; }
+  const m = l - c * 0.5;
+  view[base + S.COLOR_R] = (r + m) * 255;
+  view[base + S.COLOR_G] = (g + m) * 255;
+  view[base + S.COLOR_B] = (b + m) * 255;
 }
 
 let buffer_global = null;
@@ -267,17 +281,21 @@ export function applyTracking(p1Ptr, p2Ptr, stride, dx, dy, dz, dist) {
 // ============================================================================
 // 6b. PREDATION (Mass-difference based pursuit/flee + gene absorption on contact)
 // ============================================================================
-export function applyPredation(p1Ptr, p2Ptr, stride, dx, dy, dz, dist, prng) {
+export function applyPredation(p1Ptr, p2Ptr, stride, dx, dy, dz, dist, prng, out) {
   const buf = buffer_global;
   // A predator never hunts its own kind (matches TRACK's documented
   // ecosystem behavior — predation is strictly cross-species).
   if (buf[p1Ptr + S.SPECIES_ID] === buf[p2Ptr + S.SPECIES_ID]) {
+    if (out) { out.ax = 0; out.ay = 0; out.az = 0; return out; }
     return { ax: 0, ay: 0, az: 0 };
   }
   const mass1 = buf[p1Ptr + S.MASS];
   const mass2 = buf[p2Ptr + S.MASS];
   const massDiff = mass1 - mass2;
-  if (Math.abs(massDiff) < 0.5) return { ax: 0, ay: 0, az: 0 };
+  if (Math.abs(massDiff) < 0.5) {
+    if (out) { out.ax = 0; out.ay = 0; out.az = 0; return out; }
+    return { ax: 0, ay: 0, az: 0 };
+  }
 
   const r1 = buf[p1Ptr + S.RADIUS];
   const r2 = buf[p2Ptr + S.RADIUS];
@@ -287,11 +305,9 @@ export function applyPredation(p1Ptr, p2Ptr, stride, dx, dy, dz, dist, prng) {
     // p1 is predator: pursue p2
     const predBias = readDNA(p1Ptr, D.PREDATION_BIAS) || 0;
     const strength = predBias * 0.1 * mass2 * invDist;
-    const force = {
-      ax: nanGuard(dx * invDist * strength),
-      ay: nanGuard(dy * invDist * strength),
-      az: nanGuard(dz * invDist * strength),
-    };
+    const ax = nanGuard(dx * invDist * strength);
+    const ay = nanGuard(dy * invDist * strength);
+    const az = nanGuard(dz * invDist * strength);
     // Gene absorption on contact
     if (dist < r1 + r2 && predBias > 0.1) {
       const absorpRate = 0.05;
@@ -307,27 +323,31 @@ export function applyPredation(p1Ptr, p2Ptr, stride, dx, dy, dz, dist, prng) {
       buf[p1Ptr + S.MASS] += transfer * 0.5;
       buf[p2Ptr + S.MASS] -= transfer;
     }
-    return force;
+    if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+    return { ax, ay, az };
   } else {
     // p1 is prey: flee from p2
     const jitter = readDNA(p1Ptr, D.JITTER) || 0.1;
     const strength = jitter * 0.2 * invDist;
-    return {
-      ax: nanGuard(-dx * invDist * strength),
-      ay: nanGuard(-dy * invDist * strength),
-      az: nanGuard(-dz * invDist * strength),
-    };
+    const ax = nanGuard(-dx * invDist * strength);
+    const ay = nanGuard(-dy * invDist * strength);
+    const az = nanGuard(-dz * invDist * strength);
+    if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+    return { ax, ay, az };
   }
 }
 
 // ============================================================================
 // 7. SOLVATION
 // ============================================================================
-export function applySolvation(p1Ptr, p2Ptr, stride, dx, dy, dz, dist, synergy) {
+export function applySolvation(p1Ptr, p2Ptr, stride, dx, dy, dz, dist, synergy, out) {
   const buf = buffer_global;
   const charge1 = buf[p1Ptr + S.CHARGE];
   const charge2 = buf[p2Ptr + S.CHARGE];
-  if (charge1 === 0 || charge2 === 0) return { ax: 0, ay: 0, az: 0 };
+  if (charge1 === 0 || charge2 === 0) {
+    if (out) { out.ax = 0; out.ay = 0; out.az = 0; return out; }
+    return { ax: 0, ay: 0, az: 0 };
+  }
 
   const strength = 0.05 * Math.abs(charge1 * charge2) * (synergy || 1);
   const invDist = 1.0 / Math.max(dist, 0.01);
@@ -335,11 +355,11 @@ export function applySolvation(p1Ptr, p2Ptr, stride, dx, dy, dz, dist, synergy) 
   // opposite-charge ions together and pushes like charges apart — the same
   // Coulomb rule that dissolves salt crystals and keeps ions dispersed.
   const sign = charge1 * charge2 < 0 ? 1 : -1;
-  return {
-    ax: nanGuard(dx * invDist * strength * sign),
-    ay: nanGuard(dy * invDist * strength * sign),
-    az: nanGuard(dz * invDist * strength * sign),
-  };
+  const ax = nanGuard(dx * invDist * strength * sign);
+  const ay = nanGuard(dy * invDist * strength * sign);
+  const az = nanGuard(dz * invDist * strength * sign);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 // ============================================================================
@@ -492,16 +512,13 @@ export function applyGenotype(p1Ptr, stride, dt) {
 // mass-independent — every particle falls at the same rate. Combined with
 // GRAV the pull is ×1.5. With WRAP off the soft-wall clamp turns z = 0 into
 // the ground; with WRAP on the planet world still falls toward the band.
-export function applyPlanetary(lawState, view, base, px, py, pz, worldSize, synergy) {
+export function applyPlanetary(lawState, view, base, px, py, pz, worldSize, synergy, out) {
   if (!isSet(lawState, LAW_INDEXES.PLANETARY)) return null; // LAW_INDEXES.PLANETARY = 6
 
   const mass = view[base + S.MASS] || 1.0;
-  const strength = 0.02 * synergy;
-  return {
-    ax: 0,
-    ay: 0,
-    az: -strength * mass,
-  };
+  const az = -(0.02 * synergy) * mass;
+  if (out) { out.ax = 0; out.ay = 0; out.az = az; return out; }
+  return { ax: 0, ay: 0, az };
 }
 
 // ============================================================================
@@ -637,7 +654,7 @@ export function cipherKey(view, base) {
   return Math.floor(Math.max(0, Math.min(1, sum / 4)) * 7);
 }
 
-export function applySignalExchange(lawState, view, iBase, jBase, dx, dy, dz, dist, dnaI, dnaJ, dt) {
+export function applySignalExchange(lawState, view, iBase, jBase, dx, dy, dz, dist, dnaI, dnaJ, dt, out) {
   if (!isSet(lawState, LAW_INDEXES.COMMS)) return null; // COMMS=52
   const sI = view[iBase + S.SIGNAL] || 0;
   const sJ = view[jBase + S.SIGNAL] || 0;
@@ -669,9 +686,6 @@ export function applySignalExchange(lawState, view, iBase, jBase, dx, dy, dz, di
   const scale = runtimeConfig.signalScale;
   let ax = 0, ay = 0, az = 0;
 
-  // j → i: the receiver gains signal + memory + homing force, the sender
-  // pays the emission cost (confirmed batch-14: signalling is no longer a
-  // free energy source).
   if (sJ > 0.01 && respI > 0.01) {
     const delivered = sJ * strJ * propI * chI * dt * scale;
     view[iBase + S.SIGNAL] = Math.min(1, (view[iBase + S.SIGNAL] || 0) + delivered);
@@ -684,7 +698,6 @@ export function applySignalExchange(lawState, view, iBase, jBase, dx, dy, dz, di
     az += dz * invDist * forceMag;
   }
 
-  // i → j: symmetric — i pays when j receives.
   if (sI > 0.01 && respJ > 0.01) {
     const delivered = sI * strI * propJ * chJ * dt * scale;
     view[jBase + S.SIGNAL] = Math.min(1, (view[jBase + S.SIGNAL] || 0) + delivered);
@@ -698,7 +711,9 @@ export function applySignalExchange(lawState, view, iBase, jBase, dx, dy, dz, di
   }
 
   if (ax === 0 && ay === 0 && az === 0) return null;
-  return { ax: nanGuard(ax), ay: nanGuard(ay), az: nanGuard(az) };
+  const fax = nanGuard(ax), fay = nanGuard(ay), faz = nanGuard(az);
+  if (out) { out.ax = fax; out.ay = fay; out.az = faz; return out; }
+  return { ax: fax, ay: fay, az: faz };
 }
 
 
@@ -1144,53 +1159,49 @@ export function applyChaos(lawState, view, base, dt, synergy) {
 // ============================================================================
 // 26. ORDER
 // ============================================================================
-export function applyOrder(lawState, view, iBase, jBase, distSq, synergy) {
+export function applyOrder(lawState, view, iBase, jBase, distSq, synergy, out) {
   if (!isSet(lawState, LAW_INDEXES.ORDER)) return null; // ORDER=33
   // Batch-09 confirmation ("strongly"): alignment 0.005 -> 0.04, range
   // ~100 -> ~200 units, so coherent flow actually emerges.
   if (distSq > 40000) return null;
 
   const strength = 0.04 * synergy;
-  return {
-    ax: view[jBase + S.VEL_X] * strength,
-    ay: view[jBase + S.VEL_Y] * strength,
-    az: view[jBase + S.VEL_Z] * strength,
-  };
+  const ax = view[jBase + S.VEL_X] * strength;
+  const ay = view[jBase + S.VEL_Y] * strength;
+  const az = view[jBase + S.VEL_Z] * strength;
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 // ============================================================================
 // 27. FATE
 // ============================================================================
-// Fate (batch-09 redesign — user: "boring and similar to existing laws"):
-// the old pairwise same-species attraction duplicated AFFINITY. Now every
-// species has a drifting "destiny" point (golden-angle phase per species,
-// slowly wandering on a clock) that its members are gently pulled toward —
-// species migrate and segregate toward their own fate.
 let _fateTime = 0;
 export function advanceFateClock(dt) { _fateTime += dt; }
 export function getFateTime() { return _fateTime; }
 
-export function applyFate(lawState, view, base, px, py, pz, worldSize, synergy) {
+export function applyFate(lawState, view, base, px, py, pz, worldSize, synergy, out) {
   if (!isSet(lawState, LAW_INDEXES.FATE)) return null; // FATE=34
   const species = view[base + S.SPECIES_ID] || 0;
   const phase = species * 2.39996323; // golden-angle offset, unique per species
   const t = getFateTime() * 0.0004;
+  const half = worldSize * 0.5;
   const span = worldSize * 0.32;
-  let dx = worldSize * 0.5 + span * Math.sin(t + phase) - px;
-  let dy = worldSize * 0.5 + span * Math.cos(t * 0.8 + phase * 1.3) - py;
-  let dz = worldSize * 0.5 + span * Math.sin(t * 0.6 + phase * 1.7) - pz;
-  // Shortest toroidal path to the destiny point
-  if (dx > worldSize * 0.5) dx -= worldSize; else if (dx < -worldSize * 0.5) dx += worldSize;
-  if (dy > worldSize * 0.5) dy -= worldSize; else if (dy < -worldSize * 0.5) dy += worldSize;
-  if (dz > worldSize * 0.5) dz -= worldSize; else if (dz < -worldSize * 0.5) dz += worldSize;
+  let dx = half + span * Math.sin(t + phase) - px;
+  let dy = half + span * Math.cos(t * 0.8 + phase * 1.3) - py;
+  let dz = half + span * Math.sin(t * 0.6 + phase * 1.7) - pz;
+  if (dx > half) dx -= worldSize; else if (dx < -half) dx += worldSize;
+  if (dy > half) dy -= worldSize; else if (dy < -half) dy += worldSize;
+  if (dz > half) dz -= worldSize; else if (dz < -half) dz += worldSize;
   const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-  if (dist < 1) return { ax: 0, ay: 0, az: 0 };
-  const strength = 0.02 * synergy;
-  return {
-    ax: (dx / dist) * strength,
-    ay: (dy / dist) * strength,
-    az: (dz / dist) * strength,
-  };
+  if (dist < 1) {
+    if (out) { out.ax = 0; out.ay = 0; out.az = 0; return out; }
+    return { ax: 0, ay: 0, az: 0 };
+  }
+  const scale = (0.02 * synergy) / dist;
+  const ax = dx * scale, ay = dy * scale, az = dz * scale;
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 // ============================================================================
@@ -1205,10 +1216,10 @@ export function applyWill(lawState, view, base, dt, synergy) {
   const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
   if (speed < 0.01) return;
 
-  const boost = 0.01 * dt * synergy;
-  const boostX = (vx / speed) * boost;
-  const boostY = (vy / speed) * boost;
-  const boostZ = (vz / speed) * boost;
+  const boost = (0.01 * dt * synergy) / speed;
+  const boostX = vx * boost;
+  const boostY = vy * boost;
+  const boostZ = vz * boost;
   if (Number.isFinite(boostX)) view[base + S.VEL_X] += boostX;
   if (Number.isFinite(boostY)) view[base + S.VEL_Y] += boostY;
   if (Number.isFinite(boostZ)) view[base + S.VEL_Z] += boostZ;
@@ -1229,15 +1240,11 @@ export function applySoul(lawState, view, iBase, jBase, distSq, synergy) {
   const soulI = view[iBase + S.SOUL];
   const transfer = soulJ * 0.001 * synergy;
   if (Number.isFinite(transfer) && transfer > 0) {
-    // Batch-10 (agent decision): soul is a conserved shared field — the giver
-    // loses what the receiver gains, and both are capped to [0, 1] so
-    // TIME_DILATION's 70% max slowdown stays the ceiling.
     view[iBase + S.SOUL] = Math.min(1, soulI + transfer);
     view[jBase + S.SOUL] = Math.max(0, soulJ - transfer);
   }
 }
 
-// Soul dissipates slowly when it is not being replenished (batch-10 decision).
 export function applySoulDecay(lawState, view, base, dt, synergy) {
   if (!isSet(lawState, LAW_INDEXES.SOUL_LAW)) return; // SOUL_LAW=36
   const soul = view[base + S.SOUL];
@@ -1248,7 +1255,7 @@ export function applySoulDecay(lawState, view, base, dt, synergy) {
 // ============================================================================
 // 30. MIND (Collective hivemind)
 // ============================================================================
-export function applyMind(lawState, view, iBase, jBase, distSq, synergy) {
+export function applyMind(lawState, view, iBase, jBase, distSq, synergy, out) {
   if (!isSet(lawState, LAW_INDEXES.MIND)) return null; // MIND=37
   if (distSq > 40000) return null;
 
@@ -1256,71 +1263,60 @@ export function applyMind(lawState, view, iBase, jBase, distSq, synergy) {
   const speciesJ = view[jBase + S.SPECIES_ID];
   if (speciesI !== speciesJ) return null;
 
-  const strength = 0.01 * synergy;
-  const invDist = 1 / Math.sqrt(distSq);
-  return { ax: 0, ay: 0, az: 0, signalBoost: strength * invDist };
+  const signalBoost = (0.01 * synergy) / Math.sqrt(distSq);
+  if (out) { out.ax = 0; out.ay = 0; out.az = 0; out.signalBoost = signalBoost; return out; }
+  return { ax: 0, ay: 0, az: 0, signalBoost };
 }
-
 
 // ============================================================================
 // 31. VOID — Vacuum pressure / cosmological constant
 // ============================================================================
-export function applyVoid(lawState, view, base, px, py, pz, worldSize, synergy) {
+export function applyVoid(lawState, view, base, px, py, pz, worldSize, synergy, out) {
   if (!isSet(lawState, LAW_INDEXES.VOID)) return null;
-  const cx = worldSize * 0.5;
-  const cy = worldSize * 0.5;
-  const cz = worldSize * 0.5;
-  const dx = px - cx;
-  const dy = py - cy;
-  const dz = pz - cz;
+  const half = worldSize * 0.5;
+  const dx = px - half;
+  const dy = py - half;
+  const dz = pz - half;
   const distSq = dx * dx + dy * dy + dz * dz;
   if (distSq < 1) return null;
-  // Batch-10 ("yes"): strengthened and dark-energy scaled — the push grows
-  // with distance from the centre, opposing gravitational clustering harder
-  // at the edges.
   const dist = Math.sqrt(distSq);
-  const norm = dist / (worldSize * 0.5);
-  const strength = 0.004 * synergy * (0.3 + norm);
-  const invDist = 1 / dist;
-  return {
-    ax: dx * invDist * strength,
-    ay: dy * invDist * strength,
-    az: dz * invDist * strength,
-  };
+  const norm = dist / half;
+  const strength = 0.004 * synergy * (0.3 + norm) / dist;
+  const ax = dx * strength, ay = dy * strength, az = dz * strength;
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 // ============================================================================
 // 31b. BUOYANCY — thermal lift along the vertical axis (replaced WRAP at bit 3)
 // ============================================================================
-// Archimedes-style: particles hotter than ambient rise, cooler sink. Lift is
-// proportional to the temperature delta and coupled through HEAT_OUTPUT DNA.
-// TEMPERATURE (stride 66) is heated by RESISTANCE, fusion and stellar output.
-export function applyBuoyancy(lawState, view, base) {
+export function applyBuoyancy(lawState, view, base, out) {
   if (!isSet(lawState, LAW_INDEXES.BUOYANCY)) return null;
   const heatOutput = view[base + S.DNA_CACHE_START + DNA_INDEXES.HEAT_OUTPUT] || 0;
   const temp = view[base + S.TEMPERATURE] || 0;
-  const ambient = 0.5; // mid-scale ambient temperature
-  const delta = temp - ambient;
+  const delta = temp - 0.5;
   if (Math.abs(delta) < 0.01) return null;
-  const k = 0.02 * (0.5 + heatOutput);
-  return { ax: 0, ay: 0, az: -delta * k }; // negative z = up
+  const az = -delta * (0.02 * (0.5 + heatOutput));
+  if (out) { out.ax = 0; out.ay = 0; out.az = az; return out; }
+  return { ax: 0, ay: 0, az };
 }
 
 // ============================================================================
 // 32. BOND — Spring-like molecular bonding
 // ============================================================================
-// Clear a bilateral bond between i and j if one exists.
 function breakBondPair(view, iBase, jBase, stride) {
   const jIdx = jBase / stride;
   const iIdx = iBase / stride;
-  for (const slot of BOND_SLOTS) {
+  for (let k = 0; k < 6; k++) {
+    const slot = BOND_SLOTS[k];
     if (view[iBase + slot] === jIdx) {
       view[iBase + slot] = -1;
       view[iBase + S.BOND_COUNT] = Math.max(0, view[iBase + S.BOND_COUNT] - 1);
       break;
     }
   }
-  for (const slot of BOND_SLOTS) {
+  for (let k = 0; k < 6; k++) {
+    const slot = BOND_SLOTS[k];
     if (view[jBase + slot] === iIdx) {
       view[jBase + slot] = -1;
       view[jBase + S.BOND_COUNT] = Math.max(0, view[jBase + S.BOND_COUNT] - 1);
@@ -1329,28 +1325,21 @@ function breakBondPair(view, iBase, jBase, stride) {
   }
 }
 
-export function applyBond(lawState, view, iBase, jBase, stride, dx, dy, dz, dist, synergy, nCount) {
+export function applyBond(lawState, view, iBase, jBase, stride, dx, dy, dz, dist, synergy, nCount, out) {
   if (!isSet(lawState, LAW_INDEXES.BOND)) return null;
-  // Batch-10: molecular bonds prefer dense neighbourhoods — places with more
-  // neighbours to bond to — instead of chain ends (that is POLYMER's job).
   const densityBoost = Math.min(2.0, 1 + (nCount || 0) * 0.05);
   if (dist < 0.1) return null;
   const stiffness = view[iBase + S.DNA_CACHE_START + 8]; // STIFFNESS
   if (!Number.isFinite(stiffness) || stiffness < 0.01) return null;
-  // Edge-to-edge rest length: particles touch at their radii
   const r1 = view[iBase + S.RADIUS];
   const r2 = view[jBase + S.RADIUS];
   if (!Number.isFinite(r1) || !Number.isFinite(r2)) return null;
-  const restLength = (r1 + r2) * 1.1; // slight buffer to avoid overlap
-  // Molecular bonds are short-range: they form within ~2x the rest length
-  // (extended by local density) and break when stretched beyond that, instead
-  // of holding forever.
+  const restLength = (r1 + r2) * 1.1;
   const bondRange = restLength * 2 * densityBoost;
   if (dist > bondRange) {
     breakBondPair(view, iBase, jBase, stride);
     return null;
   }
-  // Spring force: F = -k * (dist - restLength); denser neighbourhoods bond harder
   const displacement = dist - restLength;
   const forceMag = stiffness * displacement * 0.05 * synergy * densityBoost;
   const invDist = 1.0 / Math.max(dist, 0.01);
@@ -1358,23 +1347,26 @@ export function applyBond(lawState, view, iBase, jBase, stride, dx, dy, dz, dist
   const fy = dy * invDist * forceMag;
   const fz = dz * invDist * forceMag;
   if (!Number.isFinite(fx)) return null;
-  // Register bond bilaterally across all 6 shared slots (consistent with POLYMER)
   const jIdx = jBase / stride;
   const iIdx = iBase / stride;
-  for (const slot of BOND_SLOTS) {
+  for (let k = 0; k < 6; k++) {
+    const slot = BOND_SLOTS[k];
     if (view[iBase + slot] === jIdx || view[jBase + slot] === iIdx) {
+      if (out) { out.ax = fx; out.ay = fy; out.az = fz; return out; }
       return { ax: fx, ay: fy, az: fz };
     }
   }
   if (view[iBase + S.BOND_COUNT] < 6 && view[jBase + S.BOND_COUNT] < 6) {
-    for (const slot of BOND_SLOTS) {
+    for (let k = 0; k < 6; k++) {
+      const slot = BOND_SLOTS[k];
       if (view[iBase + slot] < 0) {
         view[iBase + slot] = jIdx;
         view[iBase + S.BOND_COUNT] += 1;
         break;
       }
     }
-    for (const slot of BOND_SLOTS) {
+    for (let k = 0; k < 6; k++) {
+      const slot = BOND_SLOTS[k];
       if (view[jBase + slot] < 0) {
         view[jBase + slot] = iIdx;
         view[jBase + S.BOND_COUNT] += 1;
@@ -1382,6 +1374,7 @@ export function applyBond(lawState, view, iBase, jBase, stride, dx, dy, dz, dist
       }
     }
   }
+  if (out) { out.ax = fx; out.ay = fy; out.az = fz; return out; }
   return { ax: fx, ay: fy, az: fz };
 }
 
@@ -1557,37 +1550,34 @@ export function applyTelepathy(lawState, view, iBase, jBase, distSq, synergy, dt
 // ============================================================================
 // 41. CLAIRVOYANCE — Predictive steering toward future positions
 // ============================================================================
-export function applyClairvoyance(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy, dt) {
+export function applyClairvoyance(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy, dt, out) {
   if (!isSet(lawState, LAW_INDEXES.CLAIRVOYANCE)) return null;
   if (dist < 1) return null;
-  // Predict where neighbor will be based on its velocity
   const vx_j = view[jBase + S.VEL_X];
   const vy_j = view[jBase + S.VEL_Y];
   const vz_j = view[jBase + S.VEL_Z];
-  const predDx = (dx + vx_j * 3) - dx;
-  const predDy = (dy + vy_j * 3) - dy;
-  const predDz = (dz + vz_j * 3) - dz;
+  const predDx = vx_j * 3;
+  const predDy = vy_j * 3;
+  const predDz = vz_j * 3;
   const strength = 0.02 * synergy;
   const invDist = 1.0 / dist;
-  // Sensing the future costs a little energy (confirmed batch-13).
   const energy = view[iBase + S.ENERGY];
   if (Number.isFinite(energy)) {
     view[iBase + S.ENERGY] = Math.max(0, energy - 0.02 * synergy * (dt || 1));
   }
-  return {
-    ax: predDx * invDist * strength,
-    ay: predDy * invDist * strength,
-    az: predDz * invDist * strength,
-  };
+  const ax = predDx * invDist * strength;
+  const ay = predDy * invDist * strength;
+  const az = predDz * invDist * strength;
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 // ============================================================================
 // 42. PRECOGNITION — Collision anticipation and avoidance
 // ============================================================================
-export function applyPrecognition(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy, dt) {
+export function applyPrecognition(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy, dt, out) {
   if (!isSet(lawState, LAW_INDEXES.PRECOGNITION)) return null;
   if (dist < 1 || dist > 50) return null;
-  // Check if on collision course
   const vx_i = view[iBase + S.VEL_X];
   const vy_i = view[iBase + S.VEL_Y];
   const vz_i = view[iBase + S.VEL_Z];
@@ -1598,17 +1588,14 @@ export function applyPrecognition(lawState, view, iBase, jBase, dx, dy, dz, dist
   if (dot > 0) return null; // Moving apart
   const strength = 0.05 * synergy;
   const invDist = 1.0 / dist;
-  // Anticipating the collision costs a little energy (confirmed batch-13).
   const energy = view[iBase + S.ENERGY];
   if (Number.isFinite(energy)) {
     view[iBase + S.ENERGY] = Math.max(0, energy - 0.02 * synergy * (dt || 1));
   }
-  // Avoid by steering perpendicular to approach
-  return {
-    ax: -(dy * invDist) * strength,
-    ay: (dx * invDist) * strength,
-    az: 0,
-  };
+  const ax = -(dy * invDist) * strength;
+  const ay = (dx * invDist) * strength;
+  if (out) { out.ax = ax; out.ay = ay; out.az = 0; return out; }
+  return { ax, ay, az: 0 };
 }
 
 // ============================================================================
@@ -1693,7 +1680,8 @@ export function applyEnergyTransfer(lawState, view, iBase, jBase, distSq, synerg
   if (!isSet(lawState, LAW_INDEXES.ENERGY)) return null;
   if (distSq > 40000) return null;
   const rate = 0.005 * synergy * (worldParams().ENERGY_TRANSFER ?? 1);
-  for (const ch of ENERGY_CHANNELS) {
+  for (let k = 0; k < 3; k++) {
+    const ch = ENERGY_CHANNELS[k];
     const energyI = view[iBase + ch];
     const energyJ = view[jBase + ch];
     if (!Number.isFinite(energyI) || !Number.isFinite(energyJ)) continue;
@@ -1709,29 +1697,24 @@ export function applyEnergyTransfer(lawState, view, iBase, jBase, distSq, synerg
 // ============================================================================
 // 46. RADIATION — Ambient radiation damages low-armor particles
 // ============================================================================
-export function applyRadiationDamage(lawState, view, base, dt, synergy, prng) {
+export function applyRadiationDamage(lawState, view, base, dt, synergy, prng, nowMs) {
   if (!isSet(lawState, LAW_INDEXES.RADIATION)) return;
 
   const armor = view[base + S.ARMOR];
   const energy = view[base + S.ENERGY];
   if (!Number.isFinite(armor) || !Number.isFinite(energy)) return;
 
-  // The RADIATION_LEVEL slider scales the damage (confirmed batch-04 spec).
   const level = Number.isFinite(worldParams().RADIATION_LEVEL) ? worldParams().RADIATION_LEVEL : 1;
 
-  // Exposure builds very slowly but keeps increasing over time (cap 100).
-  // The accumulated dose both worsens the damage and ramps mutation chance.
   let exposure = view[base + S.RADIATION_EXPOSURE] || 0;
   exposure += level * dt * 0.01;
   if (exposure > 100) exposure = 100;
   view[base + S.RADIATION_EXPOSURE] = exposure;
 
-  // Energy damage: ARMOR shields; exposure slowly compounds the dose.
   const damage = (1 - armor) * 0.02 * level * (1 + exposure * 0.02) * dt * synergy;
   if (damage > 0.001) {
     const newEnergy = energy - damage;
     if (newEnergy <= 0) {
-      // Radiation depletion kills — consistent with the batch-02 LIFE death.
       view[base + S.ENERGY] = 0;
       view[base + S.DEAD] = 1.0;
     } else {
@@ -1739,12 +1722,11 @@ export function applyRadiationDamage(lawState, view, base, dt, synergy, prng) {
     }
   }
 
-  // Mutation ramp: the accumulated dose slowly increases the chance of DNA
-  // damage — more and more over time as exposure climbs.
   const mutationRate = view[base + S.DNA_CACHE_START + 12] || 0.5;
   const mutProb = exposure * 0.001 * dt * synergy;
   if (prng && mutProb > 0 && prng() < mutProb) {
-    const hashVal = Math.sin(base * 173.3 + performance.now() * 0.001) * 43758.5453;
+    const ts = (nowMs !== undefined ? nowMs : performance.now()) * 0.001;
+    const hashVal = Math.sin(base * 173.3 + ts) * 43758.5453;
     const dnaIdx = Math.abs(Math.floor(hashVal)) % 42;
     const perturb = (prng() - 0.5) * mutationRate * 0.05;
     const val = view[base + S.DNA_CACHE_START + dnaIdx];
@@ -1755,7 +1737,7 @@ export function applyRadiationDamage(lawState, view, base, dt, synergy, prng) {
 // ============================================================================
 // 47. TRACK — Predation tracking
 // ============================================================================
-export function applyTrackingBehavior(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy) {
+export function applyTrackingBehavior(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy, out) {
   if (!isSet(lawState, LAW_INDEXES.TRACK)) return null;
   if (dist < 1) return null;
   const massI = view[iBase + S.MASS];
@@ -1763,16 +1745,12 @@ export function applyTrackingBehavior(lawState, view, iBase, jBase, dx, dy, dz, 
   if (!Number.isFinite(massI) || !Number.isFinite(massJ)) return null;
   const predationBias = view[iBase + S.DNA_CACHE_START + 36];
   if (!Number.isFinite(predationBias) || predationBias < 0.1) return null;
-  // Predation is cross-species: a predator never hunts its own kind.
   if (view[iBase + S.SPECIES_ID] === view[jBase + S.SPECIES_ID]) return null;
   if (massJ < massI * 0.8) {
-    const strength = predationBias * 0.05 * synergy;
-    const invDist = 1.0 / dist;
-    return {
-      ax: dx * invDist * strength,
-      ay: dy * invDist * strength,
-      az: dz * invDist * strength,
-    };
+    const scale = (predationBias * 0.05 * synergy) / dist;
+    const ax = dx * scale, ay = dy * scale, az = dz * scale;
+    if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+    return { ax, ay, az };
   }
   return null;
 }
@@ -1780,7 +1758,7 @@ export function applyTrackingBehavior(lawState, view, iBase, jBase, dx, dy, dz, 
 // ============================================================================
 // 48. GENOTYPE — DNA mutation from environmental stress
 // ============================================================================
-export function applyGenotypeMutation(lawState, view, base, dt, synergy, prng, dnaBuffer) {
+export function applyGenotypeMutation(lawState, view, base, dt, synergy, prng, dnaBuffer, nowMs) {
   if (!isSet(lawState, LAW_INDEXES.GENOTYPE)) return;
   const mutationRate = view[base + S.DNA_CACHE_START + 12];
   const temperature = view[base + S.TEMPERATURE];
@@ -1788,98 +1766,88 @@ export function applyGenotypeMutation(lawState, view, base, dt, synergy, prng, d
   if (mutationRate < 0.01) return;
 
   const speciesId = view[base + S.SPECIES_ID] || 0;
-  // Genetics params (42-47) come from the species genome (DNA buffer).
+  // Read only the 5 genome parameters needed to evaluate mutProb first; defer
+  // the remaining 14 parameters until we know mutation fires this tick.
+  const repressor = readSpeciesDNAParam(dnaBuffer, speciesId, 47);
+  const repairEfficiency = readSpeciesDNAParam(dnaBuffer, speciesId, 51);
+  const driftRate = readSpeciesDNAParam(dnaBuffer, speciesId, 52);
+  const mutagenSensitivity = readSpeciesDNAParam(dnaBuffer, speciesId, 59);
+  const regulatoryDepth = readSpeciesDNAParam(dnaBuffer, speciesId, 63);
+
+  const exposure = view[base + S.RADIATION_EXPOSURE] || 0;
+
+  const mutProb = mutationRate * (1.0 + temperature) * dt * 0.01 * synergy
+    * (1 - repressor * 0.5)
+    * (1 - repairEfficiency * 0.6)
+    * (1 / (1 + regulatoryDepth * 0.03))
+    * (1 + driftRate * 0.5)
+    * (1 + exposure * 0.05 * (0.5 + mutagenSensitivity * 1.5));
+  if (mutProb < 0.001) return;
+
   const crossoverRate = readSpeciesDNAParam(dnaBuffer, speciesId, 43);
   const epigeneticDrift = readSpeciesDNAParam(dnaBuffer, speciesId, 44);
   const heterozygosity = readSpeciesDNAParam(dnaBuffer, speciesId, 45);
   const geneFlow = readSpeciesDNAParam(dnaBuffer, speciesId, 46);
-  const repressor = readSpeciesDNAParam(dnaBuffer, speciesId, 47);
-  // Genetics & regulatory params (48-63, genome-only).
   const alleleCount = readSpeciesDNAParam(dnaBuffer, speciesId, 48);
   const epigeneticRate = readSpeciesDNAParam(dnaBuffer, speciesId, 49);
   const hgtRate = readSpeciesDNAParam(dnaBuffer, speciesId, 50);
-  const repairEfficiency = readSpeciesDNAParam(dnaBuffer, speciesId, 51);
-  const driftRate = readSpeciesDNAParam(dnaBuffer, speciesId, 52);
-  const selectionSensitivity = readSpeciesDNAParam(dnaBuffer, speciesId, 53);
-  const speciationThreshold = readSpeciesDNAParam(dnaBuffer, speciesId, 54);
-  const adaptationRate = readSpeciesDNAParam(dnaBuffer, speciesId, 55);
   const transposonRate = readSpeciesDNAParam(dnaBuffer, speciesId, 56);
   const geneSilencing = readSpeciesDNAParam(dnaBuffer, speciesId, 57);
-  const mutagenSensitivity = readSpeciesDNAParam(dnaBuffer, speciesId, 59);
   const ploidyLevel = readSpeciesDNAParam(dnaBuffer, speciesId, 61);
   const codonBias = readSpeciesDNAParam(dnaBuffer, speciesId, 62);
-  const regulatoryDepth = readSpeciesDNAParam(dnaBuffer, speciesId, 63);
-
-  // Accumulated radiation dose (RADIATION law) ramps the mutation rate —
-  // radiation increases mutation chance more and more over time.
-  const exposure = view[base + S.RADIATION_EXPOSURE] || 0;
-
-  let mutProb = mutationRate * (1.0 + temperature) * dt * 0.01 * synergy
-    * (1 - repressor * 0.5)            // REPRESSOR dampens genetic drift
-    * (1 - repairEfficiency * 0.6)     // REPAIR_EFFICIENCY mends damage
-    * (1 / (1 + regulatoryDepth * 0.03)) // REGULATORY_DEPTH stabilizes expression
-    * (1 + driftRate * 0.5)            // DRIFT_RATE adds neutral drift
-    // MUTAGEN_SENSITIVITY scales how hard radiation dose ramps mutation
-    * (1 + exposure * 0.05 * (0.5 + mutagenSensitivity * 1.5));
-  if (mutProb < 0.001) return;
 
   const numMutations = Math.floor(mutProb * 3) + 1;
   const dnaStart = S.DNA_CACHE_START;
+  const nowSec = (nowMs !== undefined ? nowMs : performance.now()) * 0.001;
+  const varScale = (1 + heterozygosity * 2
+    + (alleleCount - 2) * 0.25
+    + (ploidyLevel - 2) * 0.15)
+    * (1 - geneSilencing * 0.4);
+  const somaticMult = mutationRate * 0.05 * varScale * (0.5 + codonBias);
+  const epiSum = epigeneticDrift + epigeneticRate;
+  const hgtChance = geneFlow * 0.01 + hgtRate * 0.02;
+  const transChance = transposonRate * 0.05;
 
   for (let m = 0; m < numMutations; m++) {
-    // Somatic drift — per-particle DNA cache (heritable through REPRO).
-    const hashVal = Math.sin(base * 127.1 + m * 311.7 + performance.now() * 0.001) * 43758.5453;
+    const hashVal = Math.sin(base * 127.1 + m * 311.7 + nowSec) * 43758.5453;
     const dnaIdx = Math.abs(Math.floor(hashVal)) % 42;
     const perturbHash = Math.sin(base * 269.5 + dnaIdx * 183.3) * 43758.5453;
-    // HETEROZYGOSITY + ALLELE_COUNT + PLOIDY_LEVEL widen variance;
-    // GENE_SILENCING damps expression; CODON_BIAS biases the direction.
-    const varScale = (1 + heterozygosity * 2
-      + (alleleCount - 2) * 0.25
-      + (ploidyLevel - 2) * 0.15)
-      * (1 - geneSilencing * 0.4);
-    const perturb = ((perturbHash - Math.floor(perturbHash)) * 2.0 - 1.0)
-      * mutationRate * 0.05 * varScale * (0.5 + codonBias);
+    const perturb = ((perturbHash - Math.floor(perturbHash)) * 2.0 - 1.0) * somaticMult;
     const newVal = view[base + dnaStart + dnaIdx] + perturb;
     if (Number.isFinite(newVal)) {
       view[base + dnaStart + dnaIdx] = newVal;
     }
 
-    // Epigenetic drift — extra non-heritable noise on the cache.
-    if ((epigeneticDrift + epigeneticRate) > 0 && prng && prng() < 0.5) {
+    if (epiSum > 0 && prng && prng() < 0.5) {
       const epiIdx = Math.abs(Math.floor(Math.sin(base * 91.7 + m * 173.1) * 43758.5453)) % 42;
       const epiNoise = (prng() - 0.5) * (epigeneticDrift + epigeneticRate * 2) * 2;
       view[base + dnaStart + epiIdx] += epiNoise;
     }
 
-    // Gene flow — horizontal transfer of a foreign gene into the cache.
-    if (dnaBuffer && prng && prng() < geneFlow * 0.01 + hgtRate * 0.02) {
+    if (dnaBuffer && prng && hgtChance > 0 && prng() < hgtChance) {
       const otherSpecies = (Math.floor(prng() * 63) >= speciesId) ? (Math.floor(prng() * 63) + 1) : Math.floor(prng() * 63);
-      const r = DNA_RANGES[dnaIdx] || { min: -1, max: 1 };
       const foreign = readSpeciesDNAParam(dnaBuffer, otherSpecies, dnaIdx);
       view[base + dnaStart + dnaIdx] += (foreign - view[base + dnaStart + dnaIdx]) * 0.1;
     }
 
-    // Transposon jump — TRANSPOSON_RATE: a mobile element leaps to a random
-    // locus with a larger, directionally-biased perturbation.
-    if (prng && prng() < transposonRate * 0.05) {
+    if (prng && transChance > 0 && prng() < transChance) {
       const jumpIdx = Math.abs(Math.floor(Math.sin(base * 137.9 + m * 219.7) * 43758.5453)) % 42;
       view[base + dnaStart + jumpIdx] += (prng() - 0.5) * mutationRate * 0.2 * (0.5 + codonBias);
     }
   }
 
-  // Species-genome evolution — a rare heritable mutation written back to the
-  // species DNA buffer, so evolution accumulates at the species level for
-  // future spawns and offspring genetics. DNA and genetics are a major part
-  // of VEPA, so this is slow but persistent.
-  // SELECTION_SENSITIVITY strengthens heritable change; SPECIATION_THRESHOLD
-  // (low = easy divergence) gates the write-back; ADAPTATION_RATE scales the leap.
-  if (dnaBuffer && prng && prng() < crossoverRate * 0.0002 * dt
-      * (0.2 + selectionSensitivity * 0.8)
-      * (1 - speciationThreshold * 0.4)) {
-    const gIdx = Math.abs(Math.floor(Math.sin(base * 53.7 + performance.now() * 0.0007) * 43758.5453)) % 42;
-    const current = readSpeciesDNAParam(dnaBuffer, speciesId, gIdx);
-    const gPerturb = (prng() - 0.5) * mutationRate * 0.02 * (0.5 + adaptationRate * 1.5);
-    writeSpeciesDNAParam(dnaBuffer, speciesId, gIdx, current + gPerturb);
+  if (dnaBuffer && prng) {
+    const selectionSensitivity = readSpeciesDNAParam(dnaBuffer, speciesId, 53);
+    const speciationThreshold = readSpeciesDNAParam(dnaBuffer, speciesId, 54);
+    if (prng() < crossoverRate * 0.0002 * dt
+        * (0.2 + selectionSensitivity * 0.8)
+        * (1 - speciationThreshold * 0.4)) {
+      const adaptationRate = readSpeciesDNAParam(dnaBuffer, speciesId, 55);
+      const gIdx = Math.abs(Math.floor(Math.sin(base * 53.7 + nowSec * 0.7) * 43758.5453)) % 42;
+      const current = readSpeciesDNAParam(dnaBuffer, speciesId, gIdx);
+      const gPerturb = (prng() - 0.5) * mutationRate * 0.02 * (0.5 + adaptationRate * 1.5);
+      writeSpeciesDNAParam(dnaBuffer, speciesId, gIdx, current + gPerturb);
+    }
   }
 }
 
@@ -1891,26 +1859,18 @@ export function applyPhenotype(lawState, view, base, dt, synergy) {
   const energy = view[base + S.ENERGY];
   const radius = view[base + S.RADIUS];
   if (!Number.isFinite(energy) || !Number.isFinite(radius)) return;
-  // Energy-driven size (batch-05 confirmation): ENERGY is the environment —
-  // a well-fed particle (energy > 100) expresses a larger body, a starving
-  // one shrinks, exactly like real organisms where nutrition affects size.
   const energyFactor = 1 + (energy / 200 - 0.5) * 0.5 * synergy;
   view[base + S.RADIUS] = radius * energyFactor;
 
-  // Gene expression: the inherited genome (DNA cache) is translated into the
-  // visible phenotype — POLARITY → hue, ALPHA → saturation, SYMMETRY →
-  // lightness — so offspring inherit their species' look along with its DNA.
   const polarity = view[base + S.DNA_CACHE_START + 4];
   const alpha = view[base + S.DNA_CACHE_START + 5];
   const symmetry = view[base + S.DNA_CACHE_START + 6];
   if (Number.isFinite(polarity) && Number.isFinite(alpha) && Number.isFinite(symmetry)) {
     const hue = (polarity + 1) * 120; // POLARITY -1..1 → 0(red)..240(blue)
-    const sat = Math.max(0, Math.min(1, alpha)); // ALPHA 0..1
-    const light = Math.max(0.1, Math.min(0.9, 0.5 + symmetry * 0.4)); // SYMMETRY -1..1
-    const [r, g, b] = hslToRgb(hue, sat, light);
-    view[base + S.COLOR_R] = r * 255;
-    view[base + S.COLOR_G] = g * 255;
-    view[base + S.COLOR_B] = b * 255;
+    const sat = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha; // ALPHA 0..1
+    const rawL = 0.5 + symmetry * 0.4;
+    const light = rawL < 0.1 ? 0.1 : rawL > 0.9 ? 0.9 : rawL; // SYMMETRY -1..1
+    hslToRgbInto255(hue, sat, light, view, base);
   }
 }
 
@@ -2032,28 +1992,21 @@ export function applyIsomerization(lawState, view, base, dt, synergy, prng, stri
 // ============================================================================
 // 54. CHIRALITY — Handedness affects interaction bias
 // ============================================================================
-export function applyChirality(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy) {
+export function applyChirality(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy, out) {
   if (!isSet(lawState, LAW_INDEXES.CHIRALITY)) return null;
   if (dist < 1) return null;
-  // Batch-06 confirmation (documented): handedness comes from TORQUE DNA
-  // (rotational momentum), not POLARITY — real chirality is geometric
-  // mirror-handedness (clockwise vs counter-clockwise spin), not charge.
   const torqueI = view[iBase + S.DNA_CACHE_START + D.TORQUE];
   const torqueJ = view[jBase + S.DNA_CACHE_START + D.TORQUE];
   if (!Number.isFinite(torqueI) || !Number.isFinite(torqueJ)) return null;
   if (torqueI === 0 || torqueJ === 0) return null;
-  // Same-handedness pairs deflect perpendicular to their separation; the
-  // deflection direction follows the handedness sign (left vs right mirror
-  // image rotate opposite ways). Opposite-handedness pairs: no force.
   if ((torqueI > 0 && torqueJ > 0) || (torqueI < 0 && torqueJ < 0)) {
     const strength = 0.01 * synergy;
     const invDist = 1.0 / dist;
     const dir = torqueI > 0 ? 1 : -1;
-    return {
-      ax: -dy * invDist * strength * dir,
-      ay: dx * invDist * strength * dir,
-      az: 0,
-    };
+    const ax = -dy * invDist * strength * dir;
+    const ay = dx * invDist * strength * dir;
+    if (out) { out.ax = ax; out.ay = ay; out.az = 0; return out; }
+    return { ax, ay, az: 0 };
   }
   return null;
 }
@@ -2061,26 +2014,21 @@ export function applyChirality(lawState, view, iBase, jBase, dx, dy, dz, dist, s
 // ============================================================================
 // 55. CRYSTALLIZATION — Particles align into ordered lattice
 // ============================================================================
-export function applyCrystallization(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy) {
+export function applyCrystallization(lawState, view, iBase, jBase, dx, dy, dz, dist, synergy, out) {
   if (!isSet(lawState, LAW_INDEXES.CRYSTALLIZATION)) return null;
-  // Batch-07 repair: range widened 30 -> 150 so lattices actually form at
-  // default spawn spacing (~100-300 units), pull strengthened 0.01 -> 0.05.
   if (dist < 1 || dist > 150) return null;
   const gridSize = 8.0;
   const targetX = Math.round(dx / gridSize) * gridSize;
   const targetY = Math.round(dy / gridSize) * gridSize;
   const targetZ = Math.round(dz / gridSize) * gridSize;
-  // Same-species pairs crystallize 3x stronger (batch-07 confirmation)
   const sameSpecies = view[iBase + S.SPECIES_ID] === view[jBase + S.SPECIES_ID];
   const pullScale = sameSpecies ? 3.0 : 1.0;
-  const pullX = (targetX - dx) * 0.05 * synergy * pullScale;
-  const pullY = (targetY - dy) * 0.05 * synergy * pullScale;
-  const pullZ = (targetZ - dz) * 0.05 * synergy * pullScale;
-  return {
-    ax: pullX,
-    ay: pullY,
-    az: pullZ,
-  };
+  const k = 0.05 * synergy * pullScale;
+  const ax = (targetX - dx) * k;
+  const ay = (targetY - dy) * k;
+  const az = (targetZ - dz) * k;
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 // ============================================================================
@@ -2133,36 +2081,36 @@ export function applySublimation(lawState, view, base, dt, synergy, prng) {
 // ============================================================================
 
 /** CHARGE_LAW — real Coulomb force on effective charge = POLARITY + stored CHARGE. */
-export function applyChargeForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+export function applyChargeForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const buf = buffer_global;
   const q1 = (readDNA(p1Ptr, D.POLARITY) || 0) + (buf[p1Ptr + S.CHARGE] || 0);
   const q2 = (readDNA(p2Ptr, D.POLARITY) || 0) + (buf[p2Ptr + S.CHARGE] || 0);
   const qq = q1 * q2;
   if (qq === 0) return null;
-  const force = -k * qq / (dist * dist + 0.5); // like charges repel, opposite attract
+  const force = -k * qq / (dist * dist + 0.5);
   const invDist = 1.0 / (dist + 0.001);
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** FIELD — uniform 3D drift along POLARITY sign, scaled by stored charge. */
-export function applyFieldDrift(p1Ptr, k) {
+export function applyFieldDrift(p1Ptr, k, out) {
   const buf = buffer_global;
   const q = readDNA(p1Ptr, D.POLARITY) || 0;
   if (q === 0) return null;
   const c = buf[p1Ptr + S.CHARGE] || 0;
-  const f = k * (1 + Math.abs(c) * 0.5); // charged particles feel the field harder
-  return { ax: q * f, ay: q * f, az: q * f };
+  const v = q * k * (1 + Math.abs(c) * 0.5);
+  if (out) { out.ax = v; out.ay = v; out.az = v; return out; }
+  return { ax: v, ay: v, az: v };
 }
 
 /** CURRENT — charge diffusion between conductive neighbors. */
 export function applyCurrentTransfer(p1Ptr, p2Ptr, distSq, k) {
   const buf = buffer_global;
   if (distSq > 300) return;
-  // Real conduction needs both materials to conduct (confirmed batch-14).
   const cond = Math.min(readDNA(p1Ptr, D.CONDUCTIVITY) || 0, readDNA(p2Ptr, D.CONDUCTIVITY) || 0);
   if (cond <= 0) return;
   const dq = (buf[p2Ptr + S.CHARGE] - buf[p1Ptr + S.CHARGE]) * cond * k;
@@ -2171,32 +2119,28 @@ export function applyCurrentTransfer(p1Ptr, p2Ptr, distSq, k) {
   buf[p2Ptr + S.CHARGE] -= dq;
 }
 
-/** RESISTANCE — kinetic energy → heat + velocity damping (per-particle).
- * Material-dependent (batch-15): high CONDUCTIVITY = low resistance, and
- * hotter particles damp harder (the doc's "hotter they get, more they slow"
- * feedback — prevents runaway charge-driven velocities). */
-export function applyResistance(p1Ptr, vx, vy, vz, k) {
+/** RESISTANCE — kinetic energy → heat + velocity damping (per-particle). */
+export function applyResistance(p1Ptr, vx, vy, vz, k, out) {
   const buf = buffer_global;
   const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
   if (speed < 0.01) return null;
   const cond = readDNA(p1Ptr, D.CONDUCTIVITY) || 0;
-  const materialFactor = 1 - cond * 0.9; // conductors glide, insulators resist
-  const heatFactor = 1 + (buf[p1Ptr + S.TEMPERATURE] || 0) * 2; // hotter → slower
+  const materialFactor = 1 - cond * 0.9;
+  const heatFactor = 1 + (buf[p1Ptr + S.TEMPERATURE] || 0) * 2;
   const damp = speed * k * materialFactor * heatFactor;
   buf[p1Ptr + S.TEMPERATURE] = Math.min(1, (buf[p1Ptr + S.TEMPERATURE] || 0) + speed * k * materialFactor * 0.5);
-  return { ax: -vx * damp, ay: -vy * damp, az: -vz * damp };
+  const ax = -vx * damp, ay = -vy * damp, az = -vz * damp;
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
-/** CAPACITANCE — store surplus energy as charge (per-particle).
- * Batch-15: discharging drains toward zero only — a depleted capacitor never
- * flips sign from draining. Charging keeps the ±2 breakdown clamp. */
+/** CAPACITANCE — store surplus energy as charge (per-particle). */
 export function applyCapacitanceStore(p1Ptr, k) {
   const buf = buffer_global;
   const energy = buf[p1Ptr + S.ENERGY] || 50;
   const delta = (energy - 50) * k;
   const c = buf[p1Ptr + S.CHARGE] || 0;
   if (delta < 0) {
-    // Bleed toward zero; never overshoot into the opposite polarity.
     buf[p1Ptr + S.CHARGE] = c > 0 ? Math.max(0, c + delta) : c;
   } else {
     buf[p1Ptr + S.CHARGE] = clamp(c + delta, -2, 2);
@@ -2204,26 +2148,22 @@ export function applyCapacitanceStore(p1Ptr, k) {
 }
 
 /** CAPACITANCE — pairwise force from stored charge. */
-export function applyStoredChargeForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+export function applyStoredChargeForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const buf = buffer_global;
   const c1 = buf[p1Ptr + S.CHARGE] || 0;
   const c2 = buf[p2Ptr + S.CHARGE] || 0;
   const qq = c1 * c2;
   if (qq === 0) return null;
-  const force = -k * qq / (dist * dist + 0.5); // same-sign stored charge repels
+  const force = -k * qq / (dist * dist + 0.5);
   const invDist = 1.0 / (dist + 0.001);
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
-/** INDUCTANCE — velocity alignment (magnetic coupling), in-place.
- * Batch-15: coupling scales with the product of MAGNETIC_MOMENT magnitudes
- * (|m1·m2| — induction needs a magnetic field), fades with distance, and both
- * particles must conduct (real materials, consistent with CURRENT). Momentum
- * is conserved: the pair swaps equal-and-opposite velocity deltas. */
+/** INDUCTANCE — velocity alignment (magnetic coupling), in-place. */
 export function applyInductance(p1Ptr, p2Ptr, dist, k) {
   const buf = buffer_global;
   const cond = Math.min(readDNA(p1Ptr, D.CONDUCTIVITY) || 0, readDNA(p2Ptr, D.CONDUCTIVITY) || 0);
@@ -2232,33 +2172,32 @@ export function applyInductance(p1Ptr, p2Ptr, dist, k) {
   const m2 = readDNA(p2Ptr, D.MAGNETIC_MOMENT) || 0;
   const couple = Math.abs(m1 * m2) / (1 + dist * 0.03);
   if (couple <= 0.0001) return;
-  for (const slot of [S.VEL_X, S.VEL_Y, S.VEL_Z]) {
-    const dv = (buf[p2Ptr + slot] - buf[p1Ptr + slot]) * k * couple;
-    buf[p1Ptr + slot] += dv;
-    buf[p2Ptr + slot] -= dv;
-  }
+  const kc = k * couple;
+  const dvx = (buf[p2Ptr + S.VEL_X] - buf[p1Ptr + S.VEL_X]) * kc;
+  const dvy = (buf[p2Ptr + S.VEL_Y] - buf[p1Ptr + S.VEL_Y]) * kc;
+  const dvz = (buf[p2Ptr + S.VEL_Z] - buf[p1Ptr + S.VEL_Z]) * kc;
+  buf[p1Ptr + S.VEL_X] += dvx; buf[p2Ptr + S.VEL_X] -= dvx;
+  buf[p1Ptr + S.VEL_Y] += dvy; buf[p2Ptr + S.VEL_Y] -= dvy;
+  buf[p1Ptr + S.VEL_Z] += dvz; buf[p2Ptr + S.VEL_Z] -= dvz;
 }
 
 /** MAGNETISM — aligned moments attract, opposing repel. */
-export function applyMagneticForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+export function applyMagneticForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const m1 = readDNA(p1Ptr, D.MAGNETIC_MOMENT) || 0;
   const m2 = readDNA(p2Ptr, D.MAGNETIC_MOMENT) || 0;
   const mm = m1 * m2;
   if (mm === 0) return null;
   const force = k * mm / (dist * dist + 0.5);
   const invDist = 1.0 / (dist + 0.001);
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
-/** RESONANCE — sympathetic vibration: matched pulsing pairs attract and amplify.
- * Batch-16: phase alignment matters. In-phase pairs (constructive interference)
- * scale the attraction up and the stronger pulser amplifies the weaker one's
- * SIGNAL — synchronized swarms get louder. Mismatched phase damps the force. */
-export function applyResonanceForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+/** RESONANCE — sympathetic vibration: matched pulsing pairs attract and amplify. */
+export function applyResonanceForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const buf = buffer_global;
   const s1 = buf[p1Ptr + S.SIGNAL] || 0;
   const s2 = buf[p2Ptr + S.SIGNAL] || 0;
@@ -2268,11 +2207,9 @@ export function applyResonanceForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
   const sync = 1.0 - Math.abs(pr1 - pr2);
   const sig = s1 * s2 * Math.max(0, sync);
   if (sig <= 0.001) return null;
-  // Same oscillator phase as GLOW/COMMS: phase = sin(age·0.01·(0.1+pulseRate)).
   const ph1 = Math.sin((buf[p1Ptr + S.AGE] || 0) * 0.01 * (0.1 + pr1));
   const ph2 = Math.sin((buf[p2Ptr + S.AGE] || 0) * 0.01 * (0.1 + pr2));
   const phaseSync = 0.5 + 0.5 * Math.cos((ph1 - ph2) * Math.PI * 0.5);
-  // Constructive interference: the weaker pulser is driven by the stronger.
   if (phaseSync > 0.6) {
     const weaker = s1 < s2 ? p1Ptr : p2Ptr;
     const stronger = weaker === p1Ptr ? p2Ptr : p1Ptr;
@@ -2280,58 +2217,45 @@ export function applyResonanceForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
   }
   const force = k * sig * phaseSync / (dist + 1.0);
   const invDist = 1.0 / (dist + 0.001);
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
-/** FLUX — charge carriers drift along the field: F = qE (batch-16).
- * Direction depends on the particle's effective charge q = POLARITY + CHARGE:
- * positive carriers move DOWN the stored-charge gradient (with the field),
- * negative carriers move UP it (electrons run the other way), and neutrals
- * follow the field lines — the classic "pushed toward higher charge" behavior. */
-export function applyFluxForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+/** FLUX — charge carriers drift along the field: F = qE (batch-16). */
+export function applyFluxForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const buf = buffer_global;
   const dq = (buf[p2Ptr + S.CHARGE] || 0) - (buf[p1Ptr + S.CHARGE] || 0);
   if (dq === 0) return null;
   const q = (readDNA(p1Ptr, D.POLARITY) || 0) + (buf[p1Ptr + S.CHARGE] || 0);
-  // Epsilon band: quantized "default 0" POLARITY is ~1.5e-5, so treat |q| ≤ 1e-3 as neutral (follows the field lines).
-  const dir = q > 1e-3 ? -1 : q < -1e-3 ? 1 : 1;
+  const dir = q > 1e-3 ? -1 : 1;
   const force = dir * k * dq / (dist + 1.0);
   const invDist = 1.0 / (dist + 0.001);
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
-/** IONIZATION — hard contacts strip charge, forming conserved +/− ion pairs.
- * Batch-16 (match irl): ionization needs a threshold impact (real ionization
- * energy), and it transfers charge — the pair becomes a +/− ion pair with
- * conserved total charge (q_i + q_j = 0). The combined POLARITY of the pair
- * sets which partner turns positive. Already-charged particles are not re-stripped. */
+/** IONIZATION — hard contacts strip charge, forming conserved +/− ion pairs. */
 export function applyIonization(p1Ptr, p2Ptr, dist, relSpeed, k) {
   const buf = buffer_global;
   if (dist > 3.0) return;
   const impact = Math.min(1, relSpeed * k);
-  if (impact <= 0.15) return; // below ionization energy — no strip
+  if (impact <= 0.15) return;
   const c1 = buf[p1Ptr + S.CHARGE] || 0;
   const c2 = buf[p2Ptr + S.CHARGE] || 0;
-  if (c1 !== 0 || c2 !== 0) return; // already ionized — no further stripping
+  if (c1 !== 0 || c2 !== 0) return;
   const s = Math.sign((readDNA(p1Ptr, D.POLARITY) || 0) + (readDNA(p2Ptr, D.POLARITY) || 0)) || 1;
   buf[p1Ptr + S.CHARGE] = impact * s;
   buf[p2Ptr + S.CHARGE] = -impact * s;
 }
 
-/** DISCHARGE — stored charge bursts into motion + heat (per-particle).
- * Batch-16 (match irl): the spark travels along the potential difference —
- * kicked toward the neighbor with the most opposite stored charge (accumulated
- * by the solver during the pair loop). Random burst only when no opposite-charge
- * field exists nearby. Threshold (|c| ≥ 0.5), heat spike, and reset unchanged. */
-export function applyDischarge(p1Ptr, prng, k, aimX, aimY, aimZ) {
+/** DISCHARGE — stored charge bursts into motion + heat (per-particle). */
+export function applyDischarge(p1Ptr, prng, k, aimX, aimY, aimZ, out) {
   const buf = buffer_global;
   const c = buf[p1Ptr + S.CHARGE] || 0;
   if (Math.abs(c) < 0.5) return null;
@@ -2339,12 +2263,10 @@ export function applyDischarge(p1Ptr, prng, k, aimX, aimY, aimZ) {
   const aimMag = Math.sqrt(aimX * aimX + aimY * aimY + aimZ * aimZ);
   let ax, ay, az;
   if (aimMag > 0.001) {
-    // Spark follows the gradient toward the opposite charge. Direction comes
-    // from the aim (already charge-aware); magnitude is |charge|·k so the
-    // charge sign never flips the aimed kick.
-    ax = Math.abs(kick) * (aimX / aimMag);
-    ay = Math.abs(kick) * (aimY / aimMag);
-    az = Math.abs(kick) * (aimZ / aimMag);
+    const mag = Math.abs(kick) / aimMag;
+    ax = aimX * mag;
+    ay = aimY * mag;
+    az = aimZ * mag;
   } else {
     const dir = prng ? (prng() - 0.5) * 2 : 0;
     ax = kick * 0.6;
@@ -2353,14 +2275,12 @@ export function applyDischarge(p1Ptr, prng, k, aimX, aimY, aimZ) {
   }
   buf[p1Ptr + S.TEMPERATURE] = Math.min(1, (buf[p1Ptr + S.TEMPERATURE] || 0) + Math.abs(c) * 0.08);
   buf[p1Ptr + S.CHARGE] = 0;
-  return { ax: nanGuard(ax), ay: nanGuard(ay), az: nanGuard(az) };
+  const fax = nanGuard(ax), fay = nanGuard(ay), faz = nanGuard(az);
+  if (out) { out.ax = fax; out.ay = fay; out.az = faz; return out; }
+  return { ax: fax, ay: fay, az: faz };
 }
 
-/** PLASMA — the thermal-EM bridge with hysteresis (batch-17, match irl).
- * Above 0.6 surplus heat ionizes into stored charge, cooling the gas. Below
- * 0.5 a cooled plasma recombines: stored charge converts back to heat and the
- * ion resets — real plasma never keeps its charge after it cools. The 0.6/0.5
- * band prevents rapid ionize/recombine oscillation. */
+/** PLASMA — the thermal-EM bridge with hysteresis (batch-17, match irl). */
 export function applyPlasma(p1Ptr, k) {
   const buf = buffer_global;
   const temp = buf[p1Ptr + S.TEMPERATURE] || 0;
@@ -2371,7 +2291,6 @@ export function applyPlasma(p1Ptr, k) {
     buf[p1Ptr + S.TEMPERATURE] = temp - conv * 0.5;
     return;
   }
-  // Recombination: below the ionization threshold, charge releases as heat.
   if (temp < 0.5) {
     const c = buf[p1Ptr + S.CHARGE] || 0;
     if (c !== 0) {
@@ -2382,7 +2301,7 @@ export function applyPlasma(p1Ptr, k) {
 }
 
 /** SUPERCONDUCTIVITY — cold pairs couple: relative motion damped + charge equalized. */
-export function applySuperconductivity(p1Ptr, p2Ptr, k) {
+export function applySuperconductivity(p1Ptr, p2Ptr, k, out) {
   const buf = buffer_global;
   const t1 = buf[p1Ptr + S.TEMPERATURE] || 0;
   const t2 = buf[p2Ptr + S.TEMPERATURE] || 0;
@@ -2390,12 +2309,11 @@ export function applySuperconductivity(p1Ptr, p2Ptr, k) {
   const dq = ((buf[p2Ptr + S.CHARGE] || 0) - (buf[p1Ptr + S.CHARGE] || 0)) * k * 0.4;
   buf[p1Ptr + S.CHARGE] = (buf[p1Ptr + S.CHARGE] || 0) + dq;
   buf[p2Ptr + S.CHARGE] = (buf[p2Ptr + S.CHARGE] || 0) - dq;
-  // Coupling force: damps the subject's motion toward the neighbor's velocity
-  return {
-    ax: nanGuard((buf[p2Ptr + S.VEL_X] - buf[p1Ptr + S.VEL_X]) * k),
-    ay: nanGuard((buf[p2Ptr + S.VEL_Y] - buf[p1Ptr + S.VEL_Y]) * k),
-    az: nanGuard((buf[p2Ptr + S.VEL_Z] - buf[p1Ptr + S.VEL_Z]) * k),
-  };
+  const ax = nanGuard((buf[p2Ptr + S.VEL_X] - buf[p1Ptr + S.VEL_X]) * k);
+  const ay = nanGuard((buf[p2Ptr + S.VEL_Y] - buf[p1Ptr + S.VEL_Y]) * k);
+  const az = nanGuard((buf[p2Ptr + S.VEL_Z] - buf[p1Ptr + S.VEL_Z]) * k);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 // ============================================================================
@@ -2415,21 +2333,22 @@ export function applyMemoryDecay(p1Ptr, decay, k) {
   const mem = buf[p1Ptr + S.MEMORY] || 0;
   if (mem <= 0) return;
   buf[p1Ptr + S.MEMORY] = mem * decay;
-  buf[p1Ptr + S.VEL_X] *= 1.0 + mem * k * 0.02;
-  buf[p1Ptr + S.VEL_Y] *= 1.0 + mem * k * 0.02;
-  buf[p1Ptr + S.VEL_Z] *= 1.0 + mem * k * 0.02;
+  const boost = 1.0 + mem * k * 0.02;
+  buf[p1Ptr + S.VEL_X] *= boost;
+  buf[p1Ptr + S.VEL_Y] *= boost;
+  buf[p1Ptr + S.VEL_Z] *= boost;
 }
 
 /** PATTERN — cohesion: dense regions pull particles together. */
-export function applyPatternForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+export function applyPatternForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   if (dist < 1.0) return null;
   const force = k / (dist + 1.0);
   const invDist = 1.0 / dist;
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** STIGMERGY — lay a predicted-path trail marker, or let it evaporate.
@@ -2497,17 +2416,13 @@ export function applySignalBoost(p1Ptr, p2Ptr, k) {
 export function applyLearnAlign(p1Ptr, p2Ptr, k) {
   const buf = buffer_global;
   const kk = k * 0.1;
-  for (const slot of [S.VEL_X, S.VEL_Y, S.VEL_Z]) {
-    buf[p1Ptr + slot] += (buf[p2Ptr + slot] - buf[p1Ptr + slot]) * kk;
-  }
+  buf[p1Ptr + S.VEL_X] += (buf[p2Ptr + S.VEL_X] - buf[p1Ptr + S.VEL_X]) * kk;
+  buf[p1Ptr + S.VEL_Y] += (buf[p2Ptr + S.VEL_Y] - buf[p1Ptr + S.VEL_Y]) * kk;
+  buf[p1Ptr + S.VEL_Z] += (buf[p2Ptr + S.VEL_Z] - buf[p1Ptr + S.VEL_Z]) * kk;
 }
 
-/** SYMBOL — token-gated social force with contact imprinting (v4.6.29).
- * Arbitrary tokens acquire shared meaning: the higher-MEMORY partner teaches
- * its token on contact; same-token particles attract (homing on shared
- * meaning), different-token pairs repel weakly. Grouping follows learned
- * identity, not species — distinct from AFFINITY. */
-export function applySymbolForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+/** SYMBOL — token-gated social force with contact imprinting (v4.6.29). */
+export function applySymbolForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const buf = buffer_global;
   const t1 = Math.round((buf[p1Ptr + S.SYMBOL_TOKEN] || 0) * 7);
   const t2 = Math.round((buf[p2Ptr + S.SYMBOL_TOKEN] || 0) * 7);
@@ -2529,41 +2444,41 @@ export function applySymbolForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
   const strength = t1 === t2 ? 0.15 : -0.05;
   const force = k * strength / (dist + 1.0);
   const invDist = 1.0 / (dist + 0.001);
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** METRIC — climb the energy gradient. */
-export function applyMetricForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+export function applyMetricForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const buf = buffer_global;
   const dE = (buf[p2Ptr + S.ENERGY] || 50) - (buf[p1Ptr + S.ENERGY] || 50);
   if (dE === 0) return null;
   const force = k * dE / (dist + 1.0);
   const invDist = 1.0 / (dist + 0.001);
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** PREDICT — aim at the neighbor's extrapolated position. */
-export function applyPredictForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+export function applyPredictForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const buf = buffer_global;
   const t = 3.0;
   const pdx = dx + (buf[p2Ptr + S.VEL_X] - buf[p1Ptr + S.VEL_X]) * t;
   const pdy = dy + (buf[p2Ptr + S.VEL_Y] - buf[p1Ptr + S.VEL_Y]) * t;
   const pdz = dz + (buf[p2Ptr + S.VEL_Z] - buf[p1Ptr + S.VEL_Z]) * t;
   const pd = Math.sqrt(pdx * pdx + pdy * pdy + pdz * pdz) + 0.001;
-  const force = k / (dist + 1.0);
-  return {
-    ax: nanGuard((pdx / pd) * force),
-    ay: nanGuard((pdy / pd) * force),
-    az: nanGuard((pdz / pd) * force),
-  };
+  const scale = (k / (dist + 1.0)) / pd;
+  const ax = nanGuard(pdx * scale);
+  const ay = nanGuard(pdy * scale);
+  const az = nanGuard(pdz * scale);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** CODE — blend DNA cache loci between contacting particles. */
@@ -2591,7 +2506,7 @@ export function applyProtocolSync(p1Ptr, p2Ptr, k) {
 }
 
 /** FEEDBACK — memory amplifies motion and motion refreshes memory. */
-export function applyFeedback(p1Ptr, k) {
+export function applyFeedback(p1Ptr, k, out) {
   const buf = buffer_global;
   const mem = buf[p1Ptr + S.MEMORY] || 0;
   const vx = buf[p1Ptr + S.VEL_X] || 0;
@@ -2600,13 +2515,12 @@ export function applyFeedback(p1Ptr, k) {
   const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
   buf[p1Ptr + S.MEMORY] = Math.min(1, mem + speed * k * 0.02);
   if (mem <= 0 || speed < 0.001) return null;
-  // Self-propulsion along current velocity, scaled by the memory trace
   const boost = mem * k * 0.1;
-  return {
-    ax: nanGuard(vx * boost),
-    ay: nanGuard(vy * boost),
-    az: nanGuard(vz * boost),
-  };
+  const ax = nanGuard(vx * boost);
+  const ay = nanGuard(vy * boost);
+  const az = nanGuard(vz * boost);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** LANGUAGE — signaling pairs exchange memory traces (shared words). */
@@ -2644,17 +2558,17 @@ export function applyCulture(p1Ptr, p2Ptr, k) {
 // ============================================================================
 
 /** SINGULARITY — extreme inward pull from a supermassive neighbour. */
-export function applySingularityForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k) {
+export function applySingularityForce(p1Ptr, p2Ptr, dx, dy, dz, dist, k, out) {
   const buf = buffer_global;
   const m2 = buf[p2Ptr + S.MASS] || 0;
   if (m2 < SINGULARITY_MASS) return null;
   const force = k * (m2 * m2) / (dist * dist + 0.5);
   const invDist = 1.0 / (dist + 0.001);
-  return {
-    ax: nanGuard(dx * invDist * force),
-    ay: nanGuard(dy * invDist * force),
-    az: nanGuard(dz * invDist * force),
-  };
+  const ax = nanGuard(dx * invDist * force);
+  const ay = nanGuard(dy * invDist * force);
+  const az = nanGuard(dz * invDist * force);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /**
@@ -2746,19 +2660,23 @@ export function applyHistoryCalc() {
 }
 
 /** HISTORY — drift along the local memory-field gradient (archaeology as a force). */
-export function applyHistoryForce(p1Ptr, px, py, pz, worldSize, k) {
+export function applyHistoryForce(p1Ptr, px, py, pz, worldSize, k, out) {
   if (!historyField) return null;
-  const cellX = (px / worldSize) * HISTORY_DIM;
-  const cellY = (py / worldSize) * HISTORY_DIM;
-  const cellZ = (pz / worldSize) * HISTORY_DIM;
-  const { gx, gy, gz } = historyGradient(cellX, cellY, cellZ);
+  const invWorld = HISTORY_DIM / worldSize;
+  const x = Math.floor(px * invWorld);
+  const y = Math.floor(py * invWorld);
+  const z = Math.floor(pz * invWorld);
+  const gx = historyCell(x + 1, y, z) - historyCell(x - 1, y, z);
+  const gy = historyCell(x, y + 1, z) - historyCell(x, y - 1, z);
+  const gz = historyCell(x, y, z + 1) - historyCell(x, y, z - 1);
   const gm = Math.sqrt(gx * gx + gy * gy + gz * gz);
   if (gm < 1e-6) return null;
-  return {
-    ax: nanGuard((gx / gm) * k),
-    ay: nanGuard((gy / gm) * k),
-    az: nanGuard((gz / gm) * k),
-  };
+  const scale = k / gm;
+  const ax = nanGuard(gx * scale);
+  const ay = nanGuard(gy * scale);
+  const az = nanGuard(gz * scale);
+  if (out) { out.ax = ax; out.ay = ay; out.az = az; return out; }
+  return { ax, ay, az };
 }
 
 /** Value of one coarse memory cell, toroidally wrapped. */
@@ -2767,19 +2685,4 @@ function historyCell(cx, cy, cz) {
   const y = ((cy % HISTORY_DIM) + HISTORY_DIM) % HISTORY_DIM;
   const z = ((cz % HISTORY_DIM) + HISTORY_DIM) % HISTORY_DIM;
   return historyField[x + y * HISTORY_DIM + z * HISTORY_DIM * HISTORY_DIM] || 0;
-}
-
-/**
- * Central-difference gradient of the coarse memory field at a fractional cell
- * position (wrap-around neighbours). Six reads — no global field scan.
- */
-function historyGradient(cx, cy, cz) {
-  const x = Math.floor(cx);
-  const y = Math.floor(cy);
-  const z = Math.floor(cz);
-  return {
-    gx: historyCell(x + 1, y, z) - historyCell(x - 1, y, z),
-    gy: historyCell(x, y + 1, z) - historyCell(x, y - 1, z),
-    gz: historyCell(x, y, z + 1) - historyCell(x, y, z - 1),
-  };
 }

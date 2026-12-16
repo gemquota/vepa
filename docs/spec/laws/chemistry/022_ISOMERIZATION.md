@@ -7,7 +7,7 @@
 | Index | 22 |
 | Category | chemistry |
 | Color | YELLOW |
-| Status | gated-no-export-evidence |
+| Status | wired |
 | Solver gate references | 1 |
 | Help source | LAW_HELP_DB |
 
@@ -26,13 +26,13 @@
 
 ## Implementation evidence
 
-No exported implementation candidate was found.
+[src/physics/laws.js](src/physics/laws.js), [src/physics/solver.js](src/physics/solver.js)
 
 ## Verification evidence
 
-- Tests: [tests/audit/batch_06.test.js](../../../../tests/audit/batch_06.test.js)
-- Audits: [docs/audit/laws/a3/stage-1/22_ISOMERIZATION.md](../../../audit/laws/a3/stage-1/22_ISOMERIZATION.md), [docs/audit/laws/a3/stage-2/22_ISOMERIZATION.md](../../../audit/laws/a3/stage-2/22_ISOMERIZATION.md), [docs/audit/laws/a3/stage-3/22_ISOMERIZATION.md](../../../audit/laws/a3/stage-3/22_ISOMERIZATION.md)
+- Tests: [tests/audit/batch_02.test.js](tests/audit/batch_02.test.js), [tests/audit/batch_03.test.js](tests/audit/batch_03.test.js), [tests/audit/batch_04.test.js](tests/audit/batch_04.test.js), [tests/audit/batch_05.test.js](tests/audit/batch_05.test.js), [tests/audit/batch_06.test.js](tests/audit/batch_06.test.js), [tests/audit/batch_21.test.js](tests/audit/batch_21.test.js), [tests/audit/batch_22.test.js](tests/audit/batch_22.test.js), [tests/audit/batch_23.test.js](tests/audit/batch_23.test.js), [tests/audit/batch_24.test.js](tests/audit/batch_24.test.js), [tests/audit/params_batch_03.test.js](tests/audit/params_batch_03.test.js), [tests/audit/params_batch_05.test.js](tests/audit/params_batch_05.test.js), [tests/audit/params_batch_06.test.js](tests/audit/params_batch_06.test.js), [tests/audit/params_batch_07.test.js](tests/audit/params_batch_07.test.js), [tests/audit/params_batch_08.test.js](tests/audit/params_batch_08.test.js), [tests/audit/params_batch_09.test.js](tests/audit/params_batch_09.test.js), [tests/audit/params_batch_10.test.js](tests/audit/params_batch_10.test.js), [tests/audit/params_batch_11.test.js](tests/audit/params_batch_11.test.js), [tests/audit/params_batch_12.test.js](tests/audit/params_batch_12.test.js), [tests/audit/params_batch_13.test.js](tests/audit/params_batch_13.test.js), [tests/audit/params_batch_14.test.js](tests/audit/params_batch_14.test.js), [tests/audit/params_batch_15.test.js](tests/audit/params_batch_15.test.js), [tests/audit/params_batch_16.test.js](tests/audit/params_batch_16.test.js), [tests/audit/params_batch_17.test.js](tests/audit/params_batch_17.test.js), [tests/audit/params_batch_18.test.js](tests/audit/params_batch_18.test.js), [tests/unit/fields.test.js](tests/unit/fields.test.js), [tests/unit/lawGating.test.js](tests/unit/lawGating.test.js)
+- Audits: [docs/audit/laws/a3/all_category_docs.md](docs/audit/laws/a3/all_category_docs.md), [docs/audit/laws/a3/all_stage_1.md](docs/audit/laws/a3/all_stage_1.md), [docs/audit/laws/a3/all_stage_2.md](docs/audit/laws/a3/all_stage_2.md), [docs/audit/laws/a3/all_stage_3.md](docs/audit/laws/a3/all_stage_3.md), [docs/audit/laws/a3/audit_progress.md](docs/audit/laws/a3/audit_progress.md), [docs/audit/laws/a3/chemistry.md](docs/audit/laws/a3/chemistry.md), [docs/audit/laws/a3/mega_law_audit_ensemble.md](docs/audit/laws/a3/mega_law_audit_ensemble.md), [docs/audit/laws/a3/stage-1/22_ISOMERIZATION.md](docs/audit/laws/a3/stage-1/22_ISOMERIZATION.md), [docs/audit/laws/a3/stage-2/22_ISOMERIZATION.md](docs/audit/laws/a3/stage-2/22_ISOMERIZATION.md), [docs/audit/laws/a3/stage-3/22_ISOMERIZATION.md](docs/audit/laws/a3/stage-3/22_ISOMERIZATION.md)
 
 ## Interpretation boundary
 
-This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/lawgroups/SPEC.md](../../../../src/physics/lawgroups/SPEC.md).
+This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/solver.js](src/physics/solver.js) and [SPEC.md](SPEC.md).

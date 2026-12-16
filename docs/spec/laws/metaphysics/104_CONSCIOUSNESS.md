@@ -26,13 +26,13 @@
 
 ## Implementation evidence
 
-[src/physics/lawgroups/metaLaws.js](../../../../src/physics/lawgroups/metaLaws.js)
+[src/physics/solver.js](src/physics/solver.js)
 
 ## Verification evidence
 
-- Tests: [tests/audit/batch_27.test.js](../../../../tests/audit/batch_27.test.js)
-- Audits: [docs/audit/laws/a3/stage-1/104_CONSCIOUSNESS.md](../../../audit/laws/a3/stage-1/104_CONSCIOUSNESS.md), [docs/audit/laws/a3/stage-2/104_CONSCIOUSNESS.md](../../../audit/laws/a3/stage-2/104_CONSCIOUSNESS.md), [docs/audit/laws/a3/stage-3/104_CONSCIOUSNESS.md](../../../audit/laws/a3/stage-3/104_CONSCIOUSNESS.md)
+- Tests: [tests/audit/batch_27.test.js](tests/audit/batch_27.test.js)
+- Audits: [docs/audit/laws/a3/all_category_docs.md](docs/audit/laws/a3/all_category_docs.md), [docs/audit/laws/a3/all_stage_1.md](docs/audit/laws/a3/all_stage_1.md), [docs/audit/laws/a3/all_stage_2.md](docs/audit/laws/a3/all_stage_2.md), [docs/audit/laws/a3/all_stage_3.md](docs/audit/laws/a3/all_stage_3.md), [docs/audit/laws/a3/audit_progress.md](docs/audit/laws/a3/audit_progress.md), [docs/audit/laws/a3/mega_law_audit_ensemble.md](docs/audit/laws/a3/mega_law_audit_ensemble.md), [docs/audit/laws/a3/metaphysics.md](docs/audit/laws/a3/metaphysics.md), [docs/audit/laws/a3/stage-1/104_CONSCIOUSNESS.md](docs/audit/laws/a3/stage-1/104_CONSCIOUSNESS.md), [docs/audit/laws/a3/stage-1/105_PERCEPTION.md](docs/audit/laws/a3/stage-1/105_PERCEPTION.md), [docs/audit/laws/a3/stage-1/37_MIND.md](docs/audit/laws/a3/stage-1/37_MIND.md), [docs/audit/laws/a3/stage-2/104_CONSCIOUSNESS.md](docs/audit/laws/a3/stage-2/104_CONSCIOUSNESS.md), [docs/audit/laws/a3/stage-2/105_PERCEPTION.md](docs/audit/laws/a3/stage-2/105_PERCEPTION.md), [docs/audit/laws/a3/stage-2/37_MIND.md](docs/audit/laws/a3/stage-2/37_MIND.md), [docs/audit/laws/a3/stage-3/104_CONSCIOUSNESS.md](docs/audit/laws/a3/stage-3/104_CONSCIOUSNESS.md), [docs/audit/laws/a3/stage-3/105_PERCEPTION.md](docs/audit/laws/a3/stage-3/105_PERCEPTION.md), [docs/audit/laws/a3/stage-3/37_MIND.md](docs/audit/laws/a3/stage-3/37_MIND.md)
 
 ## Interpretation boundary
 
-This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/lawgroups/SPEC.md](../../../../src/physics/lawgroups/SPEC.md).
+This record confirms classification, metadata and text-level source evidence. It does not assert physical fidelity, conservation, balance, or non-redundancy. Those claims require targeted tests and review against [src/physics/solver.js](src/physics/solver.js) and [SPEC.md](SPEC.md).

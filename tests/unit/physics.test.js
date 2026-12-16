@@ -32,6 +32,21 @@ describe('SpatialGrid', () => {
         const count = getNeighbors(grid, 100, 100, 0, 800, out);
         expect(count).toBe(0);
     });
+
+    it('honors dynamic scaled worldSize for cell mapping', () => {
+        const grid = createGrid(12, 100);
+        const scaledWs = 431;
+        insert(grid, 0, 10, 10, 10, scaledWs);
+        insert(grid, 1, 20, 20, 20, scaledWs);
+        insert(grid, 2, 220, 220, 220, scaledWs);
+        const out = new Int32Array(100);
+        const count = getNeighbors(grid, 10, 10, 10, scaledWs, out);
+        const found = Array.from(out.slice(0, count));
+        expect(grid.cellSize).toBeCloseTo(scaledWs / 12, 6);
+        expect(found).toContain(0);
+        expect(found).toContain(1);
+        expect(found).not.toContain(2);
+    });
 });
 
 describe('Synergy', () => {

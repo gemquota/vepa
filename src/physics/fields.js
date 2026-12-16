@@ -171,6 +171,27 @@ export function resetFields() {
   _fingerprint = '';
 }
 
+/**
+ * Swap the module-level field singleton with a caller-owned slot
+ * ({ system, fp }) for per-shard field persistence in Chaos Multiplex.
+ */
+export function swapFieldCache(slot) {
+  const prev = { system: _system, fp: _fingerprint };
+  _system = slot ? slot.system : null;
+  _fingerprint = slot ? slot.fp : '';
+  return prev;
+}
+
+/** Commit the active field state back into a slot and restore the caller's previous state. */
+export function commitFieldCache(slot, prev) {
+  if (slot) {
+    slot.system = _system;
+    slot.fp = _fingerprint;
+  }
+  _system = prev ? prev.system : null;
+  _fingerprint = prev ? prev.fp : '';
+}
+
 // ── Cell helpers ─────────────────────────────────────────────────────────────
 
 function cellOf(system, px, py, pz) {
@@ -199,9 +220,13 @@ function cellCenter(system, i) {
  */
 export function writeField(system, name, px, py, pz, delta) {
   if (!system) return;
-  const c = cellOf(system, px, py, pz);
-  const i = idx(system.dim, c.x, c.y, c.z);
-  if (VECTORS.includes(name)) {
+  const dim = system.dim;
+  const invCell = 1 / system.cell;
+  const cx = clamp(Math.floor(px * invCell), 0, dim - 1);
+  const cy = clamp(Math.floor(py * invCell), 0, dim - 1);
+  const cz = clamp(Math.floor(pz * invCell), 0, dim - 1);
+  const i = (cz * dim + cy) * dim + cx;
+  if (name === 'WIND' || name === 'EM') {
     const base = i * 3;
     const v = system.vectors[name];
     if (Array.isArray(delta)) {
@@ -211,7 +236,7 @@ export function writeField(system, name, px, py, pz, delta) {
     } else {
       v[base] += delta;
     }
-  } else if (SCALARS.includes(name)) {
+  } else if (name === 'THERMAL' || name === 'INFO' || name === 'EXOTIC' || name === 'CURVATURE') {
     system.scalars[name][i] += delta;
   }
 }
@@ -223,135 +248,143 @@ export function writeField(system, name, px, py, pz, delta) {
  */
 export function writeWall(system, px, py, pz, on = true) {
   if (!system) return;
-  const c = cellOf(system, px, py, pz);
-  system.walls[idx(system.dim, c.x, c.y, c.z)] = on ? 1 : 0;
+  const dim = system.dim;
+  const invCell = 1 / system.cell;
+  const cx = clamp(Math.floor(px * invCell), 0, dim - 1);
+  const cy = clamp(Math.floor(py * invCell), 0, dim - 1);
+  const cz = clamp(Math.floor(pz * invCell), 0, dim - 1);
+  system.walls[(cz * dim + cy) * dim + cx] = on ? 1 : 0;
   if (on) system.hasWalls = true;
 }
 
 // ── Sampling (trilinear) ─────────────────────────────────────────────────────
 
-function sampleScalar(system, name, fx, fy, fz) {
-  const { dim } = system;
-  const x0 = clamp(Math.floor(fx), 0, dim - 2);
-  const y0 = clamp(Math.floor(fy), 0, dim - 2);
-  const z0 = clamp(Math.floor(fz), 0, dim - 2);
+function sampleScalarArr(s, dim, fx, fy, fz) {
+  const maxIdx = dim - 2;
+  const x0 = clamp(Math.floor(fx), 0, maxIdx);
+  const y0 = clamp(Math.floor(fy), 0, maxIdx);
+  const z0 = clamp(Math.floor(fz), 0, maxIdx);
   const tx = clamp(fx - x0, 0, 1);
   const ty = clamp(fy - y0, 0, 1);
   const tz = clamp(fz - z0, 0, 1);
-  const s = system.scalars[name];
-  let v = 0;
-  for (let dz = 0; dz <= 1; dz++) {
-    for (let dy = 0; dy <= 1; dy++) {
-      for (let dx = 0; dx <= 1; dx++) {
-        const w = (dx ? tx : 1 - tx) * (dy ? ty : 1 - ty) * (dz ? tz : 1 - tz);
-        v += s[idx(dim, x0 + dx, y0 + dy, z0 + dz)] * w;
-      }
-    }
-  }
-  return v;
+  const wx0 = 1 - tx, wy0 = 1 - ty, wz0 = 1 - tz;
+  const dim2 = dim * dim;
+  const base00 = (z0 * dim + y0) * dim + x0;
+  const c00 = s[base00] * wx0 + s[base00 + 1] * tx;
+  const c10 = s[base00 + dim] * wx0 + s[base00 + dim + 1] * tx;
+  const c01 = s[base00 + dim2] * wx0 + s[base00 + dim2 + 1] * tx;
+  const c11 = s[base00 + dim2 + dim] * wx0 + s[base00 + dim2 + dim + 1] * tx;
+  return (c00 * wy0 + c10 * ty) * wz0 + (c01 * wy0 + c11 * ty) * tz;
 }
 
-function sampleVector(system, name, fx, fy, fz) {
-  const { dim } = system;
-  const x0 = clamp(Math.floor(fx), 0, dim - 2);
-  const y0 = clamp(Math.floor(fy), 0, dim - 2);
-  const z0 = clamp(Math.floor(fz), 0, dim - 2);
+function addSampleVectorScaled(v, dim, fx, fy, fz, scale, out) {
+  const maxIdx = dim - 2;
+  const x0 = clamp(Math.floor(fx), 0, maxIdx);
+  const y0 = clamp(Math.floor(fy), 0, maxIdx);
+  const z0 = clamp(Math.floor(fz), 0, maxIdx);
   const tx = clamp(fx - x0, 0, 1);
   const ty = clamp(fy - y0, 0, 1);
   const tz = clamp(fz - z0, 0, 1);
-  const v = system.vectors[name];
-  let ox = 0, oy = 0, oz = 0;
-  for (let dz = 0; dz <= 1; dz++) {
-    for (let dy = 0; dy <= 1; dy++) {
-      for (let dx = 0; dx <= 1; dx++) {
-        const w = (dx ? tx : 1 - tx) * (dy ? ty : 1 - ty) * (dz ? tz : 1 - tz);
-        const base = idx(dim, x0 + dx, y0 + dy, z0 + dz) * 3;
-        ox += v[base] * w;
-        oy += v[base + 1] * w;
-        oz += v[base + 2] * w;
-      }
-    }
-  }
-  return { x: ox, y: oy, z: oz };
+  const wx0 = 1 - tx, wy0 = 1 - ty, wz0 = 1 - tz;
+  const dim2 = dim * dim;
+  const base00 = (z0 * dim + y0) * dim + x0;
+
+  const w000 = wx0 * wy0 * wz0;
+  const w100 = tx * wy0 * wz0;
+  const w010 = wx0 * ty * wz0;
+  const w110 = tx * ty * wz0;
+  const w001 = wx0 * wy0 * tz;
+  const w101 = tx * wy0 * tz;
+  const w011 = wx0 * ty * tz;
+  const w111 = tx * ty * tz;
+
+  const b000 = base00 * 3;
+  const b100 = (base00 + 1) * 3;
+  const b010 = (base00 + dim) * 3;
+  const b110 = (base00 + dim + 1) * 3;
+  const b001 = (base00 + dim2) * 3;
+  const b101 = (base00 + dim2 + 1) * 3;
+  const b011 = (base00 + dim2 + dim) * 3;
+  const b111 = (base00 + dim2 + dim + 1) * 3;
+
+  out.ax += (v[b000] * w000 + v[b100] * w100 + v[b010] * w010 + v[b110] * w110
+    + v[b001] * w001 + v[b101] * w101 + v[b011] * w011 + v[b111] * w111) * scale;
+  out.ay += (v[b000 + 1] * w000 + v[b100 + 1] * w100 + v[b010 + 1] * w010 + v[b110 + 1] * w110
+    + v[b001 + 1] * w001 + v[b101 + 1] * w101 + v[b011 + 1] * w011 + v[b111 + 1] * w111) * scale;
+  out.az += (v[b000 + 2] * w000 + v[b100 + 2] * w100 + v[b010 + 2] * w010 + v[b110 + 2] * w110
+    + v[b001 + 2] * w001 + v[b101 + 2] * w101 + v[b011 + 2] * w011 + v[b111 + 2] * w111) * scale;
 }
 
-function scalarGradient(system, name, fx, fy, fz) {
-  const { cell } = system;
-  const h = 1.0; // one cell in fractional space
-  const gx = (sampleScalar(system, name, fx + h, fy, fz) - sampleScalar(system, name, fx - h, fy, fz)) / (2 * cell);
-  const gy = (sampleScalar(system, name, fx, fy + h, fz) - sampleScalar(system, name, fx, fy - h, fz)) / (2 * cell);
-  const gz = (sampleScalar(system, name, fx, fy, fz + h) - sampleScalar(system, name, fx, fy, fz - h)) / (2 * cell);
-  return { x: gx, y: gy, z: gz };
+function addScalarGradientScaled(s, dim, cell, fx, fy, fz, scale, out) {
+  const inv2Cell = scale / (2 * cell);
+  out.ax -= (sampleScalarArr(s, dim, fx + 1, fy, fz) - sampleScalarArr(s, dim, fx - 1, fy, fz)) * inv2Cell;
+  out.ay -= (sampleScalarArr(s, dim, fx, fy + 1, fz) - sampleScalarArr(s, dim, fx, fy - 1, fz)) * inv2Cell;
+  out.az -= (sampleScalarArr(s, dim, fx, fy, fz + 1) - sampleScalarArr(s, dim, fx, fy, fz - 1)) * inv2Cell;
 }
 
 /**
  * Total gradient force from the enabled fields at a world position.
  * Vector fields push along their flow; scalar fields push down-gradient.
  */
-export function sampleFieldForces(system, px, py, pz, params = {}) {
-  const out = { ax: 0, ay: 0, az: 0 };
-  if (!system) return out;
-  const fx = px / system.cell;
-  const fy = py / system.cell;
-  const fz = pz / system.cell;
+export function sampleFieldForces(system, px, py, pz, params = {}, out = null) {
+  const target = out || { ax: 0, ay: 0, az: 0 };
+  target.ax = 0; target.ay = 0; target.az = 0;
+  if (!system) return target;
+  const dim = system.dim;
+  const cell = system.cell;
+  const invCell = 1 / cell;
+  const fx = px * invCell;
+  const fy = py * invCell;
+  const fz = pz * invCell;
 
   const windK = (Number.isFinite(params.FIELD_WIND) ? params.FIELD_WIND : 0) * 0.5;
-  if (windK > 0) {
-    const w = sampleVector(system, 'WIND', fx, fy, fz);
-    out.ax += w.x * windK;
-    out.ay += w.y * windK;
-    out.az += w.z * windK;
-  }
+  if (windK > 0) addSampleVectorScaled(system.vectors.WIND, dim, fx, fy, fz, windK, target);
+
   const emK = (Number.isFinite(params.FIELD_EM) ? params.FIELD_EM : 0) * 0.5;
-  if (emK > 0) {
-    const e = sampleVector(system, 'EM', fx, fy, fz);
-    out.ax += e.x * emK;
-    out.ay += e.y * emK;
-    out.az += e.z * emK;
-  }
-  const thermK = (Number.isFinite(params.FIELD_THERMAL) ? params.FIELD_THERMAL : 0) * (system.worldSize / 4);
-  if (thermK > 0) {
-    const g = scalarGradient(system, 'THERMAL', fx, fy, fz);
-    out.ax -= g.x * thermK;
-    out.ay -= g.y * thermK;
-    out.az -= g.z * thermK;
-  }
-  const infoK = (Number.isFinite(params.FIELD_INFO) ? params.FIELD_INFO : 0) * (system.worldSize / 8);
-  if (infoK > 0) {
-    const g = scalarGradient(system, 'INFO', fx, fy, fz);
-    out.ax -= g.x * infoK;
-    out.ay -= g.y * infoK;
-    out.az -= g.z * infoK;
-  }
-  return out;
+  if (emK > 0) addSampleVectorScaled(system.vectors.EM, dim, fx, fy, fz, emK, target);
+
+  const thermK = (Number.isFinite(params.FIELD_THERMAL) ? params.FIELD_THERMAL : 0) * (system.worldSize * 0.25);
+  if (thermK > 0) addScalarGradientScaled(system.scalars.THERMAL, dim, cell, fx, fy, fz, thermK, target);
+
+  const infoK = (Number.isFinite(params.FIELD_INFO) ? params.FIELD_INFO : 0) * (system.worldSize * 0.125);
+  if (infoK > 0) addScalarGradientScaled(system.scalars.INFO, dim, cell, fx, fy, fz, infoK, target);
+
+  return target;
 }
 
 /** Radial pull from gravity wells (falls off with distance). */
-export function wellForce(system, px, py, pz, params = {}) {
-  const out = { ax: 0, ay: 0, az: 0 };
-  if (!system || system.wells.length === 0) return out;
+export function wellForce(system, px, py, pz, params = {}, out = null) {
+  const target = out || { ax: 0, ay: 0, az: 0 };
+  target.ax = 0; target.ay = 0; target.az = 0;
+  if (!system || system.wells.length === 0) return target;
   const strength = Number.isFinite(params.WELL_STRENGTH) ? params.WELL_STRENGTH : 1;
-  if (!(strength > 0)) return out;
-  for (const w of system.wells) {
+  if (!(strength > 0)) return target;
+  const wells = system.wells;
+  for (let k = 0; k < wells.length; k++) {
+    const w = wells[k];
     const dx = w.x - px;
     const dy = w.y - py;
     const dz = w.z - pz;
     const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (d > w.r || d < 1e-6) continue;
-    const pull = strength * 0.5 * (1 - d / w.r);
-    out.ax += (dx / d) * pull;
-    out.ay += (dy / d) * pull;
-    out.az += (dz / d) * pull;
+    const pull = strength * 0.5 * (1 - d / w.r) / d;
+    target.ax += dx * pull;
+    target.ay += dy * pull;
+    target.az += dz * pull;
   }
-  return out;
+  return target;
 }
 
 // ── Walls & portals ──────────────────────────────────────────────────────────
 
 export function isWall(system, px, py, pz) {
   if (!system || !system.hasWalls) return false;
-  const c = cellOf(system, px, py, pz);
-  return system.walls[idx(system.dim, c.x, c.y, c.z)] === 1;
+  const dim = system.dim;
+  const invCell = 1 / system.cell;
+  const cx = clamp(Math.floor(px * invCell), 0, dim - 1);
+  const cy = clamp(Math.floor(py * invCell), 0, dim - 1);
+  const cz = clamp(Math.floor(pz * invCell), 0, dim - 1);
+  return system.walls[(cz * dim + cy) * dim + cx] === 1;
 }
 
 /**
@@ -359,13 +392,23 @@ export function isWall(system, px, py, pz) {
  * back out along the axis nearest the cell edge and reflect the velocity
  * component pointing into the wall.
  */
-export function resolveWall(system, px, py, pz, vx, vy, vz) {
-  if (!isWall(system, px, py, pz)) return { px, py, pz, vx, vy, vz };
+export function resolveWall(system, px, py, pz, vx, vy, vz, out = null) {
+  if (!system || !system.hasWalls) {
+    if (out) { out.px = px; out.py = py; out.pz = pz; out.vx = vx; out.vy = vy; out.vz = vz; return out; }
+    return { px, py, pz, vx, vy, vz };
+  }
   const { dim, cell } = system;
-  const c = cellOf(system, px, py, pz);
-  const fx = px / cell - c.x;
-  const fy = py / cell - c.y;
-  const fz = pz / cell - c.z;
+  const invCell = 1 / cell;
+  const cx = clamp(Math.floor(px * invCell), 0, dim - 1);
+  const cy = clamp(Math.floor(py * invCell), 0, dim - 1);
+  const cz = clamp(Math.floor(pz * invCell), 0, dim - 1);
+  if (system.walls[(cz * dim + cy) * dim + cx] !== 1) {
+    if (out) { out.px = px; out.py = py; out.pz = pz; out.vx = vx; out.vy = vy; out.vz = vz; return out; }
+    return { px, py, pz, vx, vy, vz };
+  }
+  const fx = px * invCell - cx;
+  const fy = py * invCell - cy;
+  const fz = pz * invCell - cz;
   const dxEdge = Math.min(fx, 1 - fx);
   const dyEdge = Math.min(fy, 1 - fy);
   const dzEdge = Math.min(fz, 1 - fz);
@@ -374,26 +417,39 @@ export function resolveWall(system, px, py, pz, vx, vy, vz) {
   // Push just OUTSIDE the wall cell (across the nearest face), so the escape
   // position is itself free and the particle is not re-pinned every tick.
   if (minEdge === dxEdge) {
-    px = (fx < 0.5 ? c.x * cell - EPS : (c.x + 1) * cell + EPS);
+    px = (fx < 0.5 ? cx * cell - EPS : (cx + 1) * cell + EPS);
     if ((fx < 0.5 && vx > 0) || (fx >= 0.5 && vx < 0)) vx = -vx;
   } else if (minEdge === dyEdge) {
-    py = (fy < 0.5 ? c.y * cell - EPS : (c.y + 1) * cell + EPS);
+    py = (fy < 0.5 ? cy * cell - EPS : (cy + 1) * cell + EPS);
     if ((fy < 0.5 && vy > 0) || (fy >= 0.5 && vy < 0)) vy = -vy;
   } else {
-    pz = (fz < 0.5 ? c.z * cell - EPS : (c.z + 1) * cell + EPS);
+    pz = (fz < 0.5 ? cz * cell - EPS : (cz + 1) * cell + EPS);
     if ((fz < 0.5 && vz > 0) || (fz >= 0.5 && vz < 0)) vz = -vz;
   }
+  if (out) { out.px = px; out.py = py; out.pz = pz; out.vx = vx; out.vy = vy; out.vz = vz; return out; }
   return { px, py, pz, vx, vy, vz };
 }
 
 /** If the position sits on a portal cell, return the paired cell's centre. */
-export function portalAt(system, px, py, pz) {
+export function portalAt(system, px, py, pz, out = null) {
   if (!system || system.portals.length === 0) return null;
-  const c = cellOf(system, px, py, pz);
-  const i = idx(system.dim, c.x, c.y, c.z);
-  for (const p of system.portals) {
-    if (p.a === i) return cellCenter(system, p.b);
-    if (p.b === i) return cellCenter(system, p.a);
+  const { dim, cell, portals } = system;
+  const invCell = 1 / cell;
+  const cx = clamp(Math.floor(px * invCell), 0, dim - 1);
+  const cy = clamp(Math.floor(py * invCell), 0, dim - 1);
+  const cz = clamp(Math.floor(pz * invCell), 0, dim - 1);
+  const i = (cz * dim + cy) * dim + cx;
+  const dim2 = dim * dim;
+  for (let k = 0; k < portals.length; k++) {
+    const p = portals[k];
+    const destIdx = p.a === i ? p.b : p.b === i ? p.a : -1;
+    if (destIdx >= 0) {
+      const dx = ((destIdx % dim) + 0.5) * cell;
+      const dy = ((Math.floor(destIdx / dim) % dim) + 0.5) * cell;
+      const dz = (Math.floor(destIdx / dim2) + 0.5) * cell;
+      if (out) { out.x = dx; out.y = dy; out.z = dz; return out; }
+      return { x: dx, y: dy, z: dz };
+    }
   }
   return null;
 }
@@ -509,15 +565,14 @@ export function advanceFields(system, dt, params = {}) {
     }
   }
 
-  // Vectors: WIND circulates slowly; EM dissipates.
   const wind = system.vectors.WIND;
   if (windRot > 0) {
+    const c = Math.cos(windRot);
+    const sn = Math.sin(windRot);
     for (let i = 0; i < cells; i++) {
       const base = i * 3;
       const wx = wind[base];
       const wy = wind[base + 1];
-      const c = Math.cos(windRot);
-      const sn = Math.sin(windRot);
       wind[base] = wx * c - wy * sn;
       wind[base + 1] = wx * sn + wy * c;
     }

@@ -787,10 +787,10 @@ export const LAW_PARAMETERS = {
   [LAW_INDEXES.SINGULARITY]:    ['FORCE (DNA 0)', 'SINGULARITY_HORIZON (World)', 'HIDDEN_MASS (DNA 7)', 'MASS (Stride 6)'],
   [LAW_INDEXES.TIDE]:           ['TIDAL (DNA 15)', 'TIDAL_SCALE (World)', 'FORCE (DNA 0)', 'GLOBAL_G (World)'],
   [LAW_INDEXES.FRICTION]:       ['FRICTION (DNA 27)', 'FRICTION_COEFF (World)', 'VISCOSITY (DNA 1)', 'VEL_X/Y/Z (Stride 3-5)'],
-  [LAW_INDEXES.ELASTICITY]:     ['ELASTICITY (DNA 30)', 'ELASTIC_RESTITUTION (World)', 'STIFFNESS (DNA 8)', 'MASS (Stride 6)'],
-  [LAW_INDEXES.TURBULENCE]:     ['JITTER (DNA 3)', 'TURBULENCE_KICK (World)', 'TORQUE (DNA 2)', 'VISCOSITY (DNA 1)'],
-  [LAW_INDEXES.CENTRIPETAL]:    ['TORQUE (DNA 2)', 'CENTRIPETAL_SCALE (World)', 'FORCE (DNA 0)', 'INERTIA (DNA 26)'],
-  [LAW_INDEXES.ROTATION]:       ['TORQUE (DNA 2)', 'ROTATION_SPEED (World)', 'INERTIA (DNA 26)', 'VEL_X/Y/Z (Stride 3-5)'],
+  [LAW_INDEXES.HORIZON]:        ['MASS (Stride 6)', 'RADIUS (Stride 56)', 'SINGULARITY_HORIZON (World)', 'GLOBAL_G (World)'],
+  [LAW_INDEXES.RADIATION_PRESSURE]: ['ENERGY (Stride 50)', 'ELECTRIC_ENERGY (Stride 77)', 'STORED_ENERGY (Stride 78)', 'LIGHT_LEVEL (World)'],
+  [LAW_INDEXES.MASS_INERTIA]:   ['MASS (Stride 6)', 'INERTIA (DNA 26)', 'FORCE (DNA 0)', 'MAX_VELOCITY (DNA 28)'],
+  [LAW_INDEXES.FIELD]:          ['POS_X/Y/Z (Stride 0-2)', 'WORLD_SIZE (World)', 'FORCE (DNA 0)', 'MASS (Stride 6)'],
 
   // Biology (Indices 7-16, 51-52, 88-91)
   [LAW_INDEXES.LIFE]:           ['ENERGY_EFFICIENCY (DNA 34)', 'DECAY_RATE (World)', 'LIGHT_LEVEL (World)', 'ENERGY (Stride 50)'],
@@ -808,7 +808,7 @@ export const LAW_PARAMETERS = {
   [LAW_INDEXES.SYMBIOSIS]:      ['SPECIES_AFFINITY (DNA 41)', 'SYMBIOSIS_BOOST (World)', 'ENERGY_TRANSFER (World)', 'SPECIES_INTERACTION (World)'],
   [LAW_INDEXES.PARASITE]:       ['PREDATION_BIAS (DNA 36)', 'PARASITE_DRAIN (World)', 'ENERGY_TRANSFER (World)', 'HUNGER (Stride 62)'],
   [LAW_INDEXES.HIBERNATION]:    ['ENERGY_EFFICIENCY (DNA 34)', 'HIBERNATION_SAVINGS (World)', 'HEAT_CAPACITY (World)', 'TEMPERATURE (Stride 66)'],
-  [LAW_INDEXES.IMMUNITY]:       ['REPAIR_EFFICIENCY (DNA 51)', 'IMMUNITY_SHIELD (World)', 'IMMUNITY (DNA 91)', 'RADIATION_EXPOSURE (Stride 80)'],
+  [LAW_INDEXES.IMMUNITY]:       ['REPAIR_EFFICIENCY (DNA 51)', 'IMMUNITY_SHIELD (World)', 'ARMOR (Stride 63)', 'RADIATION_EXPOSURE (Stride 80)'],
 
   // Chemistry (Indices 17-24, 40-41, 92-97)
   [LAW_INDEXES.CATALYSIS_LAW]:  ['CATALYSIS (DNA 38)', 'CATALYSIS_SPEED (World)', 'REACTION_THRESHOLD (DNA 37)', 'TEMPERATURE (Stride 66)'],
@@ -865,7 +865,8 @@ export const LAW_PARAMETERS = {
   [LAW_INDEXES.SYNCHRONICITY]: ['SYNCHRONICITY_RATE (World)', 'TUNING_CH1-CH4 (DNA 22-25)', 'RESONANCE_Q (World)', 'PHASE_1 (Stride 68)'],
 
   // Electromagnetism (Indices 53-65, 107-109)
-  [LAW_INDEXES.CHARGE_LAW]:    ['POLARITY (DNA 4)', 'COULOMB_CONSTANT (World)', 'CONDUCTIVITY (DNA 32)', 'CHARGE (Stride 67)'],[LAW_INDEXES.ELECTRIC_FIELD]: ['POLARITY (DNA 4)', 'MAGNETIC_FLUX_SCALE (World)', 'MAGNETIC_MOMENT (DNA 33)', 'CHARGE (Stride 67)'],
+  [LAW_INDEXES.CHARGE_LAW]:    ['POLARITY (DNA 4)', 'COULOMB_CONSTANT (World)', 'CONDUCTIVITY (DNA 32)', 'CHARGE (Stride 67)'],
+  [LAW_INDEXES.ELECTRIC_FIELD]: ['POLARITY (DNA 4)', 'MAGNETIC_FLUX_SCALE (World)', 'MAGNETIC_MOMENT (DNA 33)', 'CHARGE (Stride 67)'],
   [LAW_INDEXES.CURRENT]:       ['CONDUCTIVITY (DNA 32)', 'COULOMB_CONSTANT (World)', 'VEL_X/Y/Z (Stride 3-5)', 'CHARGE (Stride 67)'],
   [LAW_INDEXES.RESISTANCE]:    ['CONDUCTIVITY (DNA 32)', 'HEAT_OUTPUT (DNA 39)', 'TEMPERATURE (Stride 66)', 'HEAT_CAPACITY (World)'],
   [LAW_INDEXES.CAPACITANCE]:   ['POLARITY (DNA 4)', 'BASE_RADIUS (DNA 29)', 'STORED_ENERGY (Stride 78)', 'ELECTRIC_ENERGY (Stride 77)'],
@@ -987,10 +988,11 @@ export const LAW_HELP_DB = {
     explanation: "Confirmed batch-14 (match irl): real inverse-square Coulomb force on the effective charge = POLARITY DNA + stored stride CHARGE — opposite signs attract, like signs repel, with no weighting between the two charge sources.",
     system: "qq = (POLARITY₁ + CHARGE₁) × (POLARITY₂ + CHARGE₂); force = −k×qq/(dist² + 0.5). Zero effective charge feels no force.",
   },
-  FIELD: {
+  ELECTRIC_FIELD: {
     hint: "Uniform electric field drift along the particle's polarity.",
     explanation: "Confirmed batch-14: every polarized particle receives a constant uniform acceleration (same on all three axes) along its POLARITY sign — positive drifts one way, negative the other. Stored CHARGE scales the drift strength, so a charged particle feels the field harder.",
     system: "POLARITY ≠ 0: acceleration = POLARITY × k × (1 + |CHARGE| × 0.5) on each axis. Combined with CHARGE_LAW it separates species by polarity into opposing drift lanes.",
+    advanced: "This is the electromagnetic polarity-drift law (index 54); Physics FIELD (index 87) is the separate central simulation-field gradient.",
   },
   CURRENT: {
     hint: "Charge transport: charge diffuses between conductive particles.",
@@ -1157,9 +1159,10 @@ export const LAW_HELP_DB = {
     system: "Impulse-based collision response with mass-weighted velocity exchange. ELASTICITY controls bounciness. Pairs that are fusing under ACCR coalesce instead of bouncing.",
   },
   ACCR: {
-    hint: "Mass accretion + composite structure growth on collision.",
-    explanation: "FUSION_MOMENTUM DNA is the MINIMUM relative momentum required to fuse on impact — faster pairs merge, slower pairs bounce. FUSION_TIME DNA is how long slower pairs must stay in very close proximity before they fuse anyway; at HALF that dwell the pair instead ADJOINS into a composite structure — both grains keep their identity and are cemented together (rubble piles, dust aggregates); adjoined grains never mass-merge. FUSION DNA scales the mass-transfer efficiency.",
-    system: "Hierarchical mass growth + structural growth. Proximity dwell is tracked per contact pair; leaving contact resets the clock. Dwell >= FUSION_TIME/2 registers a bilateral structural link in the shared bond slots with an inelastic contact response (no restitution + cohesion spring at touching rest length). Dwell >= FUSION_TIME (or high impact momentum) merges into ONE body. Stars (> starMass) pull overlapping matter in and dissolve it.",
+    hint: "Accretion: overlapping bodies merge into one or cement into composites.",
+    explanation: "When the fusion gate passes — FUSION_MOMENTUM DNA (minimum relative momentum to fuse on impact) or FUSION_TIME DNA (seconds of continuous close contact for slower pairs) — the pair collapses into a single body: combined mass (× FUSION DNA efficiency), centre-of-mass position, momentum-conserving velocity, and mass-weighted colour. Between half and full FUSION_TIME dwell, slower pairs adjoin as linked composite grains; molecularly bonded pairs (BOND / POLYMER) never accrete.",
+    system: "True merger (v8.0.0) + structural adjoining (v9.1.0): the survivor keeps its slot with MASS = (m1+m2)·(0.5+FUSION), colour and energy mass-weighted; the neighbour is marked DEAD. Proximity dwell is tracked per pair (PARTNER_ID / MITOSIS_TIMER) and resets when contact breaks. STOICHIOMETRY forces an exact merger (efficiency 1.0). Stars absorb whole bodies.",
+    advanced: "Replaces the pre-8.0 gradual dissolution. Momentum, centre-of-mass position and weighted colour are exact; total mass may shift by FUSION efficiency unless STOICHIOMETRY is active. Shares the mergeParticles core with ALLOY — see src/physics/mergePhysics.js.",
   },
   PLANETARY: {
     hint: "Atmospheric gravity: constant downward pull toward the ground.",
@@ -1397,8 +1400,9 @@ export const LAW_HELP_DB = {
   },
   ALLOY: {
     hint: "Alloying: different-species particles fuse into composites.",
-    explanation: "Confirmed batch-11 (real-life behavior): two different-species particles that overlap dissolve into one homogeneous composite — full mass merge, per-particle DNA averaged (mass-weighted), colour blended. The survivor keeps its species slot but behaves as the mix.",
-    system: "Overlap dist < (r1+r2) x 0.5: MASS = m1+m2, DNA_CACHE = mass-weighted average of both, colours blended, j is marked DEAD. Gated by ALLOY.",
+    explanation: "Confirmed batch-11 (real-life behavior) + v8.0.0: two different-species particles that overlap dissolve into one homogeneous composite — full mass merge, per-particle DNA averaged (mass-weighted), colour blended (mass-weighted — the heavier partner dominates). The survivor keeps its species slot but behaves as the mix. Bonded pairs stay as separate attached orbs and never alloy.",
+    system: "Overlap dist < (r1+r2)·0.5: MASS = m1+m2, DNA_CACHE = mass-weighted average of both, colours mass-weighted, j is marked DEAD. Bonded pairs are excluded. Gated by ALLOY.",
+    advanced: "The colour blend was upgraded from a flat 50/50 average to a mass-weighted average in v8.0.0. Shares the mergeParticles core with ACCR — see src/physics/mergePhysics.js.",
   },
   TIDE: {
     hint: "Tides: massive neighbours stretch and pull at each other.",
@@ -1412,30 +1416,31 @@ export const LAW_HELP_DB = {
     system: "damp = k·VISCOSITY; TEMP += speed·damp·0.5 (cap 1). With DRAG the two dampings stack; with COLD it drives fast thermal equilibrium.",
     advanced: "Damping factor per tick is k·VISCOSITY DNA; the kinetic loss appears as temperature.",
   },
-  ELASTICITY: {
-    hint: "Elasticity: collisions bounce with restitution.",
-    explanation: "Confirmed batch-20: overlapping particles are pushed apart with a coefficient of restitution from ELASTICITY DNA (0–1, default 0.5) — real materials bounce less when less elastic. Light particles still bounce harder (inverse combined mass).",
-    system: "Overlap push: mag = overlap·k·ELASTICITY/(mI+mJ). With COLL it dominates the impulse; with BOND it competes against forming stable links.",
-    advanced: "Restitution factor scales with ELASTICITY DNA and the inverse of combined mass — light particles bounce harder.",
+  HORIZON: {
+    hint: "Event horizons pull matter inward near massive bodies.",
+    explanation: "Massive bodies expose a bounded capture region whose inward acceleration rises steeply as particles approach the horizon radius.",
+    system: "horizon = RADIUS + 0.5·√MASS; inside 4·horizon, inward acceleration scales with mass and squared radial falloff / max(dist, 0.1).",
+    advanced: "HORIZON supplies the near-horizon capture acceleration; SINGULARITY handles extreme-mass absorption across its horizon.",
   },
-  TURBULENCE: {
-    hint: "Turbulence: a noise-driven swirl perturbs every particle.",
-    explanation: "Confirmed batch-22: each particle receives a pseudo-random perpendicular kick — a churning flow field. Kicks stay perpendicular to velocity so total kinetic energy is roughly conserved.",
-    system: "Vorticity noise (perpendicular pseudo-random kick, k·0.05). With CONVECTION it stirs thermal plumes; with DRAG the flow is damped into eddies.",
-    advanced: "Kicks are perpendicular to velocity so total kinetic energy is roughly conserved.",
+  RADIATION_PRESSURE: {
+    hint: "Radiant energy pushes nearby matter outward.",
+    explanation: "Energetic neighbours transfer outward momentum to surrounding particles, with pressure decaying by inverse-square distance.",
+    system: "Combines neighbour ENERGY, ELECTRIC_ENERGY, and STORED_ENERGY into a bounded outward inverse-square acceleration.",
+    advanced: "PHASE_RADIATION emits thermal energy; RADIATION_PRESSURE converts neighbour energy reservoirs into outward photon/plasma pressure.",
   },
-  CENTRIPETAL: {
-    hint: "Centripetal: everything is pulled gently toward the world centre.",
-    explanation: "Confirmed batch-22: particles drift toward the centre of the dish with a weak restoring force that grows with distance (∝ distance — harmonic oscillator).",
-    system: "Global attractor at world centre (k·0.0005). With PLANETARY it competes against local bodies; with ROTATION it creates orbital shells.",
-    advanced: "Force is proportional to distance from centre — harmonic oscillator behaviour.",
+  MASS_INERTIA: {
+    hint: "Heavy bodies resist changes in motion.",
+    explanation: "Scales down accumulated acceleration in proportion to particle MASS before velocity integration, giving massive bodies greater inertial resistance.",
+    system: "Acceleration scales by 1 / (1 + k × MASS) before force clamping and integration.",
+    advanced: "Applies mass-scaled force attenuation alongside INERTIA DNA and Mechanics INERTIA.",
   },
-  ROTATION: {
-    hint: "Rotation: the world spins around its centre.",
-    explanation: "Confirmed batch-22: particles feel a tangential force (90° to the radius, ∝ distance from the axis) that sets the whole dish rotating — solid-body rotation.",
-    system: "Global rigid-frame swirl (k·0.002). With CENTRIPETAL it forms stable orbits; with TURBULENCE it shears into spiral arms.",
-    advanced: "Tangential force scales with distance from the axis — solid-body rotation.",
+  FIELD: {
+    hint: "Central field gradient gently guides particles toward the dish centre.",
+    explanation: "Applies a bounded centripetal field toward the world centre (halfWorld), pulling peripheral matter back without multiplying across neighbor counts.",
+    system: "Per-particle gradient toward (worldSize/2, worldSize/2, worldSize/2): magnitude = k × min(dist, 100) / 100.",
+    advanced: "Physics FIELD (index 87) is the central spatial field gradient; Electromagnetism ELECTRIC_FIELD (index 54) is separate polarity drift.",
   },
+  ...MECHANICS_HELP,
   SYMBIOSIS: {
     hint: "Symbiosis: different species exchange energy on contact.",
     explanation: "Contact between different species transfers energy from the richer partner to the poorer one, benefiting both.",

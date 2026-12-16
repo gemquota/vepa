@@ -17,20 +17,19 @@
 
 ## 1. PROJECT IDENTITY
 
-VEPA is a **GPU-accelerated (Web Workers + PixiJS/Canvas2D) emergent physics simulation** — a synthetic petri dish where particles governed by DNA profiles interact under global laws. A **Narrative Consciousness** layer acts as the functional "ink," rewriting physics based on the unfolding story of simulated species.
+VEPA is a **Canvas2D-rendered (Web Worker + experimental WebGPU force-pass) emergent physics simulation** — a synthetic petri dish where particles governed by DNA profiles interact under global laws. A **Narrative Consciousness** layer acts as the functional "ink," rewriting physics based on the unfolding story of simulated species.
 
 | Attribute | Value |
 |-----------|-------|
 | **Repository** | `github.com/gemquota/vepa.git` |
-| **Active version** | **VEPA4 v9.1.2** (legacy label `4.9.5`) — deterministic hierarchical technical-spec generator and drift manifest prepared on top of the v9.1.1 law release |
+| **Active version** | **VEPA4 v9.1.2** (legacy label `4.9.5`) + Unreleased fixes verified in workspace |
 | **Active tree** | repo root (VEPA v4 — "Integrated Intelligence"; `v4/` promoted to root 2026-08-10) |
 | **Legacy trees** | archived 2026-08-10 → `gemquota/vepa-archive` (root `src/` v2.5.0-era · `v3/`, `v3-backup/`, `v3-persistence-design/` · `vaa/`) |
-| **Branches** | `master` (stable) · `freebuff/changes-a58d34pq` (**current**) · `new` · `feature/slider-controls` · `feature/multiplayer-investigation` · `feature/nuclear-rewrite` (remote) |
-| **Backup branches** | `backup/pre-*` — cut before risky work (see §10.4) |
+| **Branches** | Workspace imported without `.git` history; check `CHANGELOG.md` for release history |
 | **License** | ISC (`package.json`) |
 | **Package Manager** | npm (`package-lock.json`, `node_modules/` installed) |
-| **Runtime** | Browser (ESM) + Node.js (scripts, `bench/`, `audit-suite/`) |
-| **Key Dependencies** | `pixi.js` ^8.18.1 · `vite` ^8.0.8 · `vitest` ^3.2.7 · `@playwright/test` ^1.60.0 |
+| **Runtime** | Browser (ESM) + Node.js (scripts, `bench/`, `tests/`) |
+| **Key Dependencies** | `vite` ^8.0.8 · `vitest` ^3.2.7 · `@playwright/test` ^1.60.0 (Canvas2D runtime; no PixiJS dependency) |
 | **Module System** | ESM (`"type": "module"`) |
 | **Deploys** | Vercel prod `https://vepa-seven.vercel.app/` · GitHub Pages `https://gemquota.github.io/vepa/` (both auto-deploy from pushes to `master`) |
 
@@ -53,59 +52,58 @@ VEPA is a **GPU-accelerated (Web Workers + PixiJS/Canvas2D) emergent physics sim
 ├── GUIDE.md / GEMINI.md    ← user design guide + project mandates
 ├── index.html              ← app shell
 ├── style.css
-├── package.json            ← v4 manifest (9.1.1 — MUST match changelog top)
+├── package.json            ← v4 manifest (9.1.2 — MUST match changelog release top)
 ├── package-lock.json
 ├── vercel.json             ← Vercel static build + COOP/COEP headers
 ├── vite.config.js / vitest.config.js
 ├── vepa4                   ← launcher: dev|build|preview|test|syntax|bench
 │
-├── src/                    ← v4 application source (65 JS files, ~20k LOC)
-│   ├── main.js             ← orchestrator, law shuffling, worker bridge
+├── src/                    ← v4 application source (81 JS files)
+│   ├── main.js             ← orchestrator, law shuffling, single-flight worker bridge
 │   ├── constants.js        ← SSOT: STRIDE_INDEXES, DNA_INDEXES (64) / DNA_COUNT
-│   │                          (64), DNA_META, DNA_RANGES, LAW_INDEXES (128),
-│   │                          LAW_CATEGORIES, LAW_SPECTRUM
-│   │                          (4pt bands), LAW_HUE_BY_INDEX, LAW_HELP_DB (4 tiers),
-│   │                          LAW_SUBGROUPS, LAW_DEPENDENCIES, DNA_RANGES
+│   │                          (64), DNA_META, DNA_RANGES, LAW_INDEXES (136),
+│   │                          LAW_CATEGORIES (9), LAW_SPECTRUM
+│   │                          (4pt bands), LAW_HUE_BY_INDEX, LAW_HELP_DB (136),
+│   │                          LAW_SUBGROUPS, LAW_DEPENDENCIES, LAW_PARAMETERS
 │   ├── debug.js            ← on-canvas debug overlay
 │   ├── core/               ← eventBus.js, prng.js (SplitMix32)
-│   ├── state/              ← lawState.js (128-bit bitmask), particleBuffer.js,
-│   │                          worldParams.js, runtimeConfig.js, worldSave.js
-│   │                          (save/load/compare/undo), defaultPresets.js,
-│   │                          presetManager.js, groupRegistry.js (F.1 groups),
-│   │                          construction.js (F.2 nests/roads), economy.js (F.3),
-│   │                          memoryBuffers.js (G.1 species/group memory),
-│   │                          artifacts.js (I.1 TOOL/WEAPON/BARRIER crafting),
-│   │                          governance.js (J.1 policy vector + relations),
-│   │                          exoticMatter.js (L.1 EXOTIC zones + states),
-│   │                          synthetic.js (P.1-P.3 organisms + uploads + machine groups),
-│   │                          relativity.js (M.1 curvature + lensing + E=mc²),
-│   │                          quantumMacro.js (N.1 superposition + entangle + tunnel),
-│   │                          infrastructure.js (K.1 extraction/grids/mega)
+│   ├── state/              ← lawState.js (5-word 160-bit bitmask for 136 laws),
+│   │                          particleBuffer.js, worldParams.js (146 defs),
+│   │                          runtimeConfig.js, worldSave.js, defaultPresets.js,
+│   │                          presetManager.js, lawHelpPatches.js,
+│   │                          groupRegistry.js (F.1), construction.js (F.2),
+│   │                          economy.js (F.3), memoryBuffers.js (G.1),
+│   │                          artifacts.js (I.1), governance.js (J.1),
+│   │                          exoticMatter.js (L.1), synthetic.js (P.1-P.3),
+│   │                          relativity.js (M.1), quantumMacro.js (N.1),
+│   │                          infrastructure.js (K.1), stellar.js (O.1)
 │   ├── dna/                ← dnaBuffer.js (species genome), expression.js
 │   ├── physics/            ← solver.js (MAX_FORCE 50, MAX_INTERACTIONS 500),
-│   │   │                      laws.js, synergy.js, spatialGrid.js (GRID_DIM 12),
-│   │   │                      fields.js (E.1 field grid: vectors/scalars/walls/wells/portals)
-│   │   └── lawgroups/      ← category law files + SPEC.md (law SSOT); Mechanics is currently grouped in physicsLaws.js
-│   ├── render/             ← renderer.js, spriteSync.js (PixiJS)
-│   ├── ui/                 ← 16 files: world, law, species, dna, dnaAnalytics, groupAnalytics (F.4),
-│   │                          ecoPanel (A.2),
-│   │                          preset, save (World States tab + toolbar
-│   │                          quick-save/undo), settings, intel, narrative,
-│   │                          hud, camera, tooltip + ui.js
+│   │   │                      laws.js, mergePhysics.js, synergy.js, spatialGrid.js,
+│   │   │                      fields.js (E.1), gpuCompute.js, fmm.js, octree.js
+│   │   └── lawgroups/      ← 10 category files (physicsLaws, biologyLaws,
+│   │                          chemistryLaws, thermoLaws, metaLaws, emLaws,
+│   │                          infoLaws, quantumLaws, mechanicsLaws, mechanicsHelp)
+│   ├── render/             ← renderer.js, spriteSync.js (Canvas2D)
+│   ├── ui/                 ← 17 files: world, law, species, dna, dnaAnalytics,
+│   │                          groupAnalytics, ecoPanel, preset, save, settings,
+│   │                          intel, narrative, hud, camera, tooltip,
+│   │                          sliderControl + ui.js
 │   ├── engines/            ← goal, insight, lineage, narrative, timeline,
 │   │                          speciation (A.1), ecoEngine (A.2), worldEvents (A.3),
 │   │                          epochEngine (D.1), agencyEngine (H.1), goalBehavior (H.2)
-│   ├── multiplex/          ← multiplex.js + multiplexUI.js + multiplexHelp.js (chaos multiplex)
+│   ├── multiplex/          ← multiplex.js + multiplexUI.js + multiplexHelp.js
 │   ├── spawn/              ← distribution.js (initial population)
 │   └── worker/             ← physics.worker.js (SharedArrayBuffer loop)
 │
-├── tests/                  ← vitest: 85 files / 839 tests (unit + audit + params);
-│                               legacy `run.mjs` node:test runner — do not use
+├── tests/                  ← vitest: 88 files / 874 tests (unit + audit + params)
+│                              + tests/e2e/physics-worker.spec.js;
+│                              legacy `tests/run.mjs` node:test runner — do not use
+├── scripts/                ← generate-spec.mjs (deterministic docs/spec/ generator)
 ├── bench/                  ← headless solver benchmark (vepa4 bench; --scale/--knobs/--report)
 ├── public/bench-report/    ← benchmark report SPA (served at /bench-report/)
-├── docs/                   ← v4 docs (mechanics/, dev/)
-├── audit-suite/            ← law fidelity audit (fidelity-audit-v4.6.29.md + historical/)
-├── node_modules/           ← installed (vite/vitest/playwright/pixi)
+├── docs/                   ← v4 docs (spec/, audit/, dev/, feature-plan/)
+├── node_modules/           ← installed (vite/vitest/playwright)
 └── .dist/                  ← vite build output (gitignored)
 ```
 
@@ -182,7 +180,9 @@ Source of truth: `STRIDE_INDEXES` in `src/constants.js` and `src/physics/lawgrou
 | 79 | `REPRO_DRIVE` | Reproduction drive (REPRO law gate) |
 | 80 | `RADIATION_EXPOSURE` | Accumulated radiation dose |
 | 81-84 | `BOND_PARTNER_3-6` | Polymer chain expansion (max 6 bonds) |
-| 85-99 | *(reserved)* | Future expansion |
+| 85-95 | `CHAOS_STATE_X..Z`, `SYMBOL_TOKEN`, `SUPER_AMP_1..4`, `SUPER_PHASE`, `WAVE_MEASURED`, `SELF_MODEL_SPEED` | Law-redesign per-particle state |
+| 96-97 | `GROUP_ID`, `GROUP_ROLE` | Civilizations F.1 membership & role |
+| 98-99 | *(reserved / synthetic metadata)* | Future expansion / synthetic tags |
 
 ### 3.2 Species DNA Buffers
 
@@ -193,22 +193,22 @@ Source of truth: `STRIDE_INDEXES` in `src/constants.js` and `src/physics/lawgrou
 
 ### 3.3 Concurrency Model
 
-- **Main thread:** UI (PixiJS sprites), orchestrator (`src/main.js`), render loop.
-- **Worker thread:** physics loop (`src/worker/physics.worker.js`), solver (`src/physics/solver.js`), spatial grid, lawgroups.
-- **Shared memory:** `SharedArrayBuffer` zero-copy particle state; worker writes, main reads via double-buffering with Transferable objects.
-- **Sync protocol:** `postMessage` with `{type, data, config, version}` envelope; law state passed to the worker (INIT / TOGGLE_LAW / CONFIG messages).
+- **Main thread:** UI, orchestrator (`src/main.js`), Canvas2D renderer (`src/render/renderer.js`), completion-gated population/intelligence updates (`finishPhysicsTick()`).
+- **Worker thread:** single-flight physics loop (`src/worker/physics.worker.js`), solver (`src/physics/solver.js`), spatial grid, lawgroups.
+- **Shared memory:** `SharedArrayBuffer` zero-copy particle state (with `ArrayBuffer` fallback when COOP/COEP is absent).
+- **Sync protocol:** `postMessage` with `{type, ...}` envelope; law state passed to the worker (`INIT` / `TOGGLE_LAW` / `CONFIG` messages).
 
 ### 3.4 Spatial Grid & Solver
 
-- `GRID_DIM = 12` → 12×12×12 cells (`src/physics/spatialGrid.js:8`).
-- `MAX_INTERACTIONS = 500` per particle; `MAX_FORCE = 50.0` stability clamp (`src/physics/solver.js:123-124`).
-- Forces computed for neighborhood cells; toroidal coordinate remapping.
+- `GRID_DIM = 12` default (`AUTO_TUNE` scales with `dim ≈ ∛(N/1.4)`, clamped 12–64).
+- `MAX_INTERACTIONS = 500` per particle; `MAX_FORCE = 50.0` stability clamp (`src/physics/solver.js`).
+- Forces computed for neighborhood cells; optional toroidal coordinate remapping (`TOROIDAL_EDGES`).
 
 ### 3.5 Law State (Bitmask) System — VERIFIED v4 ARCHITECTURE
 
-Laws are bit flags in a **128-bit state: four `Uint32Array(1)` words — `lowFlags` (0-31), `highFlags` (32-63), `extFlags` (64-95), `quadFlags` (96-127)** (`src/state/lawState.js`). This covers `LAW_COUNT = 128`. Never hardcode law indices — always use `LAW_INDEXES` from `src/constants.js` (128 keys).
+Laws are bit flags in a **5-word state (160 bits capacity): five `Uint32Array(1)` words — `lowFlags` (0-31), `highFlags` (32-63), `extFlags` (64-95), `quadFlags` (96-127), `pentaFlags` (128-135)** (`src/state/lawState.js`). This covers `LAW_COUNT = 136`. Never hardcode law indices — always use `LAW_INDEXES` from `src/constants.js` (136 keys).
 
-- **Helpers:** `createLawState()`, `set()`, `clear()`, `toggle()`, `isSet()`, `getActiveCount()` (popcount), `getStateVector()`, `fromVector()`, `serialize()` (`{low,high,ext,quad}`), `deserialize()` (accepts legacy 3-word objects, quad defaults 0).
+- **Helpers:** `createLawState()`, `set()`, `clear()`, `toggle()`, `isSet()`, `getActiveCount()` (popcount), `getStateVector()` (136-element boolean array), `fromVector()`, `serialize()` (`{low,high,ext,quad,penta}`), `deserialize()` (backward-compatible with `{low,high,ext,quad}` objects).
 - **Worker consumption:** `src/worker/physics.worker.js` imports the lawState helpers, keeps its own `lawState`, and passes it to `solve(particleView, particleCount, stride, lawState, dnaBuffer, worldSize, dt, rng)`.
 - **Dispatch:** `src/physics/solver.js` gates every law with `isSet(lawState, LAW_INDEXES.X)` and calls the stateless lawgroup functions (`applyTide`, `applySuperposition`, … imported from `lawgroups/*.js`); per-law forces live in `src/physics/laws.js`.
 - **Synergy:** multipliers come from `computeSynergy()` in `src/physics/synergy.js` (returns [0.0, 2.0], e.g. GRAV+PLANETARY ×1.5). The v2-era fixed-penalty synergy table is gone.
@@ -221,16 +221,16 @@ Messages use the `{type, ...}` envelope. The worker owns the physics loop and re
 | Direction | Type | Payload / purpose |
 |-----------|------|-------------------|
 | → worker | `INIT` | `{buffer, count, config, dnaBuffer}` — `SharedArrayBuffer` (or `ArrayBuffer` fallback) + species genome; replies `INIT_COMPLETE` |
-| → worker | `CONFIG` | `{config, buffer?, dnaBuffer?}` — config may set `particleCount`/`worldSize`/`dt`/`stride`, restore lawState from serialized `{low,high,ext,quad}` or a 128-boolean `laws` array; replies `CONFIG_COMPLETE` |
+| → worker | `CONFIG` | `{config, buffer?, dnaBuffer?}` — config may set `particleCount`/`worldSize`/`dt`/`stride`/`computeEngine`, restore lawState from serialized `{low,high,ext,quad,penta}` or a 136-boolean `laws` array; replies `CONFIG_COMPLETE` |
 | → worker | `TOGGLE_LAW` | `{lawIndex, forceOn?, forceOff?}` — `forceOn`=set, `forceOff`=clear, else toggle; replies `LAW_TOGGLED {lawIndex, active, lawState}` |
-| → worker | `TICK` | `{dt?, particleCount?}` — runs `solve(...)`; replies `TICK_COMPLETE` with `tickCount`, `tickDuration`, optional `offspring` |
+| → worker | `TICK` | `{dt?, particleCount?}` — runs `solve(...)`; replies `TICK_COMPLETE` with `tickCount`, `tickDuration`, optional `offspring` & `gpuAvailable` |
 | → worker | `GET_STATE` | replies `STATE` with `particleCount`, `worldSize`, … |
 | → worker | `RESTORE` | restore serialized state; replies `RESTORE_COMPLETE` |
 | → worker | `PING` | replies `PONG {tickCount}` |
 | ← worker | `WORKER_READY` | posted once at worker startup |
 | ← worker | `ERROR` | unknown message type or invalid payload |
 
-The main thread wires this in `src/main.js` (`sendToWorker`/`worker.onmessage`); the worker owns its lawState copy and receives serialized law state via `CONFIG` + per-law changes via `TOGGLE_LAW`.
+The main thread wires this in `src/main.js` (`worker.onmessage` → `handleWorkerTick` → `finishPhysicsTick`); single-flight gating prevents overlapping ticks.
 
 ---
 
@@ -261,23 +261,23 @@ All indices are defined in `DNA_INDEXES` (`src/constants.js`); ranges live in `D
 
 ---
 
-## 5. LAW SYSTEM (128 GLOBAL LAWS — 8 RAINBOW CATEGORIES × 16 + SLATE MECHANICS)
+## 5. LAW SYSTEM (136 GLOBAL LAWS — 8 RAINBOW CATEGORIES × 16 + 8 SLATE MECHANICS)
 
-Laws are multi-state toggles in the 128-bit `lawState` bitmask (§3.5), each with a 4-tier `LAW_HELP_DB` entry (hint, explanation, system, advanced) in `src/constants.js` (export name is **`LAW_HELP_DB`**). Categories are implemented as **stateless functions** in `src/physics/lawgroups/*.js` (see `lawgroups/SPEC.md`).
+Laws are multi-state toggles in the 5-word `lawState` bitmask (§3.5), each with a canonical `LAW_HELP_DB` entry in `src/constants.js` (indices 0–135). Categories are implemented as **stateless functions** in `src/physics/lawgroups/*.js`.
 
 | Category | Spectrum color | Lawgroup file |
 |----------|---------------|---------------|
-| Physics | RED | `physicsLaws.js` (GRAV, DRAG, ENTR, COLL, ACCR, PLANETARY, VOID, BOND, SINGULARITY, FRICTION, BUOYANCY, TIDE) |
-| Biology | ORANGE | `biologyLaws.js` |
-| Chemistry | YELLOW | `chemistryLaws.js` |
-| Thermodynamics | GREEN | `thermoLaws.js` |
-| Metaphysics | TEAL | `metaLaws.js` |
-| Electromagnetism | BLUE | `emLaws.js` |
-| Information | VIOLET | `infoLaws.js` |
-| Quantum | PURPLE | `quantumLaws.js` |
-| Mechanics | SLATE | `physicsLaws.js` (ELASTICITY, TURBULENCE, CENTRIPETAL, ROTATION) |
+| Physics | RED | `physicsLaws.js` (16 laws: GRAV, DRAG, ENTR, BUOYANCY, COLL, ACCR, PLANETARY, VOID, BOND, SINGULARITY, TIDE, FRICTION, HORIZON, RADIATION_PRESSURE, MASS_INERTIA, FIELD) |
+| Biology | ORANGE | `biologyLaws.js` (16 laws) |
+| Chemistry | YELLOW | `chemistryLaws.js` (16 laws) |
+| Thermodynamics | GREEN | `thermoLaws.js` (16 laws) |
+| Metaphysics | TEAL | `metaLaws.js` (16 laws) |
+| Electromagnetism | BLUE | `emLaws.js` (16 laws) |
+| Information | VIOLET | `infoLaws.js` (16 laws) |
+| Quantum | PURPLE | `quantumLaws.js` (16 laws) |
+| Mechanics | SLATE | `mechanicsLaws.js` + `mechanicsHelp.js` (8 laws: KINEMATICS, DYNAMICS, STATICS, INERTIA, CONSTRAINT, CONSERVATION, TOPOLOGY, ADHESION) |
 
-The law grid renders the eight rainbow categories in the established order, with Mechanics as a visually separated slate-grey category. The current 128-bit map contains 12 Physics laws, 4 implemented Mechanics laws, and six remaining category slots reserved for future implemented Mechanics laws; it does not fabricate inert toggles. `LAW_CATEGORIES` (category → color + 16 indices) and `LAW_SPECTRUM` + `LAW_HUE_BY_INDEX` (128 hues, hue = spectrum position × 3.6) hold the mapping. Since v4.6.14 each category band is **4 spectrum points wide** (center ± 2; RED wraps 98%→102% through 0 — was 10 points before); all 128 laws keep distinct hues. An earlier EM-spectrum draft mapping (physics=BLUE, etc.) was superseded — the verified current mapping is the table above.
+The law grid renders the eight rainbow categories in the established order (`8 × 16 = 128`), with Mechanics (`8` laws) as a visually separated slate-grey category (`136` total). `LAW_CATEGORIES` and `LAW_SPECTRUM` + `LAW_HUE_BY_INDEX` hold the mapping. Since v4.6.14 each category band is **4 spectrum points wide** (center ± 2; RED wraps 98%→102% through 0).
 
 ---
 
@@ -326,23 +326,23 @@ The **B-4RK principle** stands: documentation is not an afterthought; it is a fe
 
 ## 8. TESTING & QUALITY ASSURANCE
 
-- **Unit/audit:** `vepa4 test` (vitest 3.2.7, `tests/`). **86 files / 860 tests** (verified 2026-08-20 — 854 green; the 6 failures are the pre-existing law-category/audit baseline: 4× `lawCategories.test.js` + `batch_08` TIME_DILATION + `batch_30` TELEPORT — untouched by v8.2.0–v8.16.0). Config: `vitest.config.js` includes `tests/**/*.test.js`, node environment, 15 s timeout. Suite layout: `tests/unit/` (30 files incl. `exoticMatter.test.js`, `relativity.test.js`, `quantumMacro.test.js`, `stellar.test.js`, `synthetic.test.js`, `drawer.test.js`, `fields.test.js`, `groupRegistry.test.js`, `constructionEconomy.test.js`, `livingWorld.test.js`, `perfKnobs.test.js`), `tests/audit/` (`batch_01-32.test.js` + `params_batch_01-18.test.js` + `paramsHelpers.js`).
-- **E2E:** `npm run test:e2e` (Playwright) — ⚠️ **no `playwright.config.*` or `*.spec.js` files are committed yet**, so the script is currently unconfigured; treat e2e as aspirational until specs land.
-- **Syntax:** `vepa4 syntax` (`node --check` on `src` + `tests`).
-- **Audit docs:** `audit-suite/` — `fidelity-audit-v4.6.29.md` (updated duplicate for the 8 rewritten laws) + `historical/2026-08-10-v4.6.28/` (frozen pre-rewrite audit incl. `laws-rrp/batch_*.md`).
-- **Build smoke:** `vepa4 build`.
-- **Legacy runner:** `tests/run.mjs` (node:test) is a v3-era artifact — do not use; `vepa4 test` is the suite.
-- `npm test` runs the v4 vitest suite (the legacy v2 root manifest with the dead validator was archived).
+- **Unit/audit:** `npm test` (Vitest 3.2.7, `tests/`). **88 files / 874 tests** (all green: `tests/unit/` + `tests/audit/` `batch_01-32.test.js` & `params_batch_01-18.test.js`). Config: `vitest.config.js` includes `tests/**/*.test.js`, node environment, 15 s timeout.
+- **E2E:** `tests/e2e/physics-worker.spec.js` exists for worker/UI verification, while no `playwright.config.*` is committed yet (`@playwright/test` is in `devDependencies`).
+- **Syntax:** `npm run syntax-check` (`node --check` on `src/**/*.js`).
+- **Spec sync:** `npm run spec:generate` and `npm run spec:check` (byte-for-byte `docs/spec/` verification via `scripts/generate-spec.mjs`).
+- **Audit docs:** `docs/audit/laws/a3/` provides per-law stage 1–3 audit notes.
+- **Build smoke:** `npm run build` (Vite bundle into `.dist/`).
+- **Legacy runner:** `tests/run.mjs` (node:test) is a legacy artifact — do not use; `npm test` is the suite.
 
 ---
 
 ## 9. BUILD SYSTEM & DEPLOYMENT
 
-- **Launcher:** `./vepa4 [dev|build|preview|test|syntax|bench] [port]` from any directory (symlinked as `vepa4` on this device). Default dev port 5180.
-- **Vite config** (`vite.config.js`): base `'/'` when `VERCEL=1`; `VITE_BASE` (Pages workflow sets `/vepa/`) when provided; else `'/vepa/vepar/'` (local launcher); dev server sets COOP/COEP headers (`host: true`); worker format `es`.
-- **Build:** `vepa4 build` → `.dist` (gitignored). PixiJS tree-shaken; COOP/COEP headers required for `SharedArrayBuffer`.
-- **Deploys:** Vercel production (`vercel.json` — static build, COOP/COEP) → `https://vepa-seven.vercel.app/`; GitHub Pages → `https://gemquota.github.io/vepa/` via the restored root-layout `.github/workflows/deploy.yml` (`VITE_BASE=/vepa/`, gh-pages branch, peaceiris/actions-gh-pages@v4) — both auto-deploy on every push to `master`.
-- **World parameters:** 23 definitions in `src/state/worldParams.js` (`WORLD_PARAM_DEFS`); live values live in `runtimeConfig.worldParams` and are passed to the worker.
+- **Launcher & npm scripts:** `npm run dev` serves on `0.0.0.0:3000` (with COOP/COEP headers). `./vepa4 [dev|build|preview|test|syntax|bench] [port]` wraps local runs (default port 5180).
+- **Vite config** (`vite.config.js`): `base: process.env.VITE_BASE || '/'`, `outDir: '.dist'`, COOP/COEP headers (`host: '0.0.0.0'`, `port: 3000`, `allowedHosts: true`), worker format `es`.
+- **Build:** `npm run build` → `.dist/` (gitignored).
+- **Deploys:** Vercel production (`vercel.json` — static build, COOP/COEP) → `https://vepa-seven.vercel.app/`; GitHub Pages → `https://gemquota.github.io/vepa/` via `.github/workflows/deploy.yml` (`VITE_BASE=/vepa/`, `gh-pages` branch).
+- **World parameters:** **146** definitions in `src/state/worldParams.js` (`WORLD_PARAM_DEFS`); live values live in `runtimeConfig.worldParams` and are passed to the worker.
 - Every deploy must follow §10.4.
 
 ---
@@ -374,15 +374,15 @@ The **B-4RK principle** stands: documentation is not an afterthought; it is a fe
 |---------|------------|
 | **Stride mismatch** | v4 = 100, legacy root = 64 — always import `PARTICLE_STRIDE` from `src/constants.js` |
 | **DNA count confusion** | v4 has **64** DNA params (0-63); `DEFAULT_DNA_STRIDE = 64` is the genome buffer width, not a param count; the 42-param claim applies to the per-particle stride cache only |
-| **Law bitmask width** | The v4 law state is **128 bits** (4 × u32: low/high/ext/**quad**Flags) — not 96 bits. Serialized form is `{low, high, ext, quad}` |
+| **Law bitmask width** | The v4 law state uses **5 words** (`lowFlags`/`highFlags`/`extFlags`/`quadFlags`/`pentaFlags`) for **136 laws** — not 96 or 128 bits. Serialized form is `{low, high, ext, quad, penta}` |
 | **v2 law config** | Do not write nested `this.laws.pure/biol/chem/thermo/meta` objects — that is v2-era; v4 uses `lawState` + `LAW_INDEXES` + `isSet()` |
 | **Version drift** | `VERSION`/changelog arrow token/`package.json#version` must all read 9.1.2 (VEPA4 `major.minor.build`); keep them matched per §10.4 |
 | **Stale root manifest** | The legacy v2 root manifest is archived — `npm test` / `npm run build` now run the v4 suite from the root |
-| SharedArrayBuffer blocked | Serve with COOP/COEP (`vepa4 dev` handles; `vercel.json` ships them) |
+| SharedArrayBuffer blocked | Serve with COOP/COEP (`vite.config.js` & `vercel.json` ship them) |
 | Worker postMessage limits | Use Transferable objects for buffer transfers |
 | Physics NaN explosion | NaN shields in solver; MAX_FORCE/MAX_VELOCITY clamps |
 | Law toggle not working | Check `LAW_INDEXES` + `lawState.js` set/clear + `isSet` in solver |
-| HELP_DB / audit drift | After law changes, sync `LAW_HELP_DB` (4 tiers) + `audit-suite/fidelity-audit-*.md` (see GEMINI.md §1.1) |
+| HELP_DB / spec drift | After law changes, sync `LAW_HELP_DB` and run `npm run spec:generate && npm run spec:check` |
 | Memory/stride corruption | Every access = `index * PARTICLE_STRIDE + STRIDE_INDEXES.X` |
 | Planet law key | v4 key is `LAW_INDEXES.PLANETARY` |
 | Stale changelog drafts | An earlier `[4.7.0]` draft was removed from the ledger on 2026-08-06 (snapshot: `CHANGELOG.md.bak-20260806`); the current `[4.7.0]` release draft (2026-08-10) drops the planned multiplayer update entirely |
@@ -442,8 +442,6 @@ restates releases under the new schema.
 grep -m1 '^## .*→ ' CHANGELOG.md | grep -oE '[0-9]+\.[0-9]+\.[0-9]+$'   # must match current release
 grep '"version"' package.json      # must match
 cat VERSION                        # must match
-git log --oneline -1               # current release commit
-git tag | tail -1                  # current release tag
 ```
 
 **Non-negotiable rules:**
@@ -457,20 +455,19 @@ git tag | tail -1                  # current release tag
 ### 10.5 Architecture Constraints (v4)
 - `PARTICLE_STRIDE` = 100 · `MAX_SPECIES` = 64 · `MAX_PARTICLES` = 100000
 - `DEFAULT_DNA_STRIDE` = 64 (species genome width) · `DNA_COUNT` = 64 (42 cached per particle, 22 genome-only)
-- `LAW_COUNT` = 128 (8 rainbow categories × 16; Mechanics is an additional slate grouping within the fixed map) · `GRID_DIM` = 12 (12³ cells)
+- `LAW_COUNT` = 136 (8 rainbow categories × 16 + 8 slate Mechanics laws) · `GRID_DIM` = 12 default (auto-tuned 12–64)
 - `MAX_INTERACTIONS` = 500 · `MAX_FORCE` = 50.0
-- Particle buffer: `Float32Array` over `SharedArrayBuffer`
+- Particle buffer: `Float32Array` over `SharedArrayBuffer` (with `ArrayBuffer` fallback)
 
 ### 10.6 Adding a New Law (v4)
-1. Add index to `LAW_INDEXES` + `LAW_HELP_DB` (all 4 tiers) in `src/constants.js`
-2. Add to `LAW_CATEGORIES` (16-per-category cap; `LAW_COUNT` ≤ 128) and confirm `LAW_SPECTRUM`/`LAW_HUE_BY_INDEX` coverage
-3. Implement a stateless function in `src/physics/lawgroups/<category>Laws.js` per `lawgroups/SPEC.md`
-4. Wire dispatch with `isSet(LAW_INDEXES.X)` in `src/physics/solver.js` (worker consumes via `solve()`)
-5. Add the toggle in `src/ui/lawPanel.js`
-6. Update `lawgroups/SPEC.md` + `audit-suite/laws-rrp/batch_*.md`
-7. Update `audit-suite/fidelity-audit-*.md` + the historical batch copy if the law behavior changed
-8. `vepa4 syntax` + `vepa4 test`
-9. Changelog + version + backup + tag per §10.4
+1. Add index to `LAW_INDEXES` + `LAW_HELP_DB` + `LAW_PARAMETERS` in `src/constants.js`
+2. Add to `LAW_CATEGORIES` and confirm `LAW_SPECTRUM`/`LAW_HUE_BY_INDEX` coverage
+3. Implement a stateless function in `src/physics/lawgroups/<category>Laws.js`
+4. Wire dispatch with `isSet(lawState, LAW_INDEXES.X)` in `src/physics/solver.js` (worker consumes via `solve()`)
+5. Add the toggle/icon in `src/ui/lawPanel.js` + `src/ui/tooltip.js` + `src/ui/worldPanel.js`
+6. Add audit/unit tests in `tests/` and regenerate specs via `npm run spec:generate`
+7. `npm run syntax-check && npm test && npm run spec:check`
+8. Changelog + version + backup + tag per §10.4
 
 ---
 
@@ -513,25 +510,20 @@ ls src/physics/lawgroups/*.js | wc -l    # lawgroup file count; Mechanics is cur
 git log --oneline -3 -- CHANGELOG.md     # confirm HEAD = changelog top
 
 # v4 workflow
-vepa4 dev                             # dev server (COOP/COEP), port 5180
-vepa4 test                            # vitest unit suite (67 files / 579 tests)
-vepa4 syntax                          # node --check all v4 JS
-vepa4 build                           # vite build → .dist
-npx playwright test          # e2e suite
-
-# Release (strict — §10.4)
-git switch -c backup/pre-<slug>-$(date +%Y%m%d)   # backup branch first
-# ... edit CHANGELOG.md + package.json (+ VERSION) ...
-git commit -m "chore(release): v<version> — <summary>"
-git tag v<version>
+npm run dev                           # dev server (COOP/COEP), port 3000
+npm test                              # vitest suite (88 files / 874 tests)
+npm run syntax-check                  # node --check all src/*.js
+npm run build                         # vite build → .dist
+npm run spec:generate                 # regenerate docs/spec/
+npm run spec:check                    # verify docs/spec/ zero drift
 
 # Key constants
 grep 'PARTICLE_STRIDE' src/constants.js   # → 100
-grep 'LAW_COUNT'       src/constants.js   # → 128
+grep 'LAW_COUNT'       src/constants.js   # → 136
 grep 'MAX_SPECIES'     src/constants.js   # → 64
 grep 'DNA_COUNT'       src/constants.js   # → 64
 ```
 
 ---
 
-*Reviewed 2026-08-26 | Workspace state: v9.1.2 documentation tooling prepared on top of v9.1.1 commit `7d825e3` on `freebuff/changes-a58d34pq`; changes remain uncommitted and untagged. Deterministic SharedArrayBuffer worker execution, completion-driven main-thread orchestration, and exhaustive full-stress benchmark SPA shipped. O·P·Q at build 2 of 3 — Set Q (cosmology, v8.17.0) next. Changelog snapshots `CHANGELOG.md.bak-20260819*` + `v4-worktree/` untracked/untouched. Verify SSOT parity before any code change.*
+*Workspace synced after v9.1.2 verification & doc alignment: 136 laws across 9 categories (5-word bitmask), Canvas2D renderer (no PixiJS dependency), single-flight worker loop, bounded WebGPU force pass prototype, 88/88 Vitest suites green, and docs/spec parity enforced via `scripts/generate-spec.mjs`.*
