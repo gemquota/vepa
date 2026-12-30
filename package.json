@@ -15,7 +15,8 @@
     "test:e2e:worker": "playwright test tests/e2e/physics-worker.spec.js",
     "spec:generate": "node scripts/generate-spec.mjs",
     "spec:check": "node scripts/generate-spec.mjs --check",
-    "syntax-check": "find src -name '*.js' -exec node --check {} +"
+    "syntax-check": "find src -name '*.js' -exec node --check {} +",
+    "test:lifecycle": "node --test tests/lifecycle.test.mjs"
   },
   "dependencies": {},
   "devDependencies": {

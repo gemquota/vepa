@@ -5,6 +5,7 @@
 import { initDebug, logDebug, isDebugVisible, updateLiveStats } from './debug.js';
 import { EventBus } from './core/eventBus.js';
 import { SplitMix32 as PRNG } from './core/prng.js';
+import { Lifecycle } from './core/lifecycle.js';
 import { WORLD_SIZE, PARTICLE_STRIDE, MAX_PARTICLES, MAX_SPECIES, DEFAULT_PARTICLES_PER_SPECIES, STRIDE_INDEXES, DNA_INDEXES, DNA_RANGES, LAW_INDEXES, LAW_COUNT, LAW_CATEGORIES } from './constants.js';
 import { createParticleBuffer, setX, setY, setVelocity, setMass, setSpeciesId, setEnergy } from './state/particleBuffer.js';
 import { createLawState, set as lawSet, clear as lawClear, serialize as serializeLawState, getActiveCount as getLawCount } from './state/lawState.js';
@@ -63,6 +64,15 @@ const DT = 0.25;
 const WORKER_SEED = 0x51f15e;
 
 let bus, prng, particleBuffer, particleView, lawState, dnaBuffer, renderer;
+const lifecycle = new Lifecycle('INITIALIZING');
+let simSeed = null;
+function setLifecycle(to) {
+    const ok = lifecycle.tryTransition(to);
+    if (!ok) logDebug(`lifecycle: rejected ${lifecycle.state} -> ${to}`, 'warn');
+    if (typeof window !== 'undefined') window.__vepaLifecycleState = lifecycle.state;
+    if (bus) bus.emit('sim:lifecycle', { state: lifecycle.state });
+    return ok;
+}
 let insightEngine, narrativeEngine, lineageEngine, goalEngine, timelineEngine;
 let groupRegistry = null; // Set F.1 — social groups (declared + detected)
 let speciationEngine = null, ecoEngine = null, worldEventEngine = null; // Set A.1/A.2/A.3
@@ -274,7 +284,10 @@ async function boot() {
     const t0 = performance.now();
 
     bus = new EventBus();
-    prng = new PRNG(Date.now());
+    simSeed = Date.now();
+    prng = new PRNG(simSeed);
+    if (typeof window !== 'undefined') window.__vepaSeed = simSeed;
+    logDebug('sim seed: ' + simSeed);
 
     const buf = createParticleBuffer(MAX_PARTICLES, PARTICLE_STRIDE);
     particleBuffer = buf.buffer;
@@ -378,6 +391,9 @@ async function boot() {
     const dt = (performance.now() - t0).toFixed(1);
     console.log(`[VEPA v3] Booted in ${dt}ms — ${particleCount} particles, ${speciesCount} species`);
     logDebug(`booted in ${dt}ms — ${particleCount} particles, ${speciesCount} species`);
+    setLifecycle('READY');
+    setLifecycle('RUNNING');
+    if (paused) setLifecycle('PAUSED');
     bus.emit('boot:complete', { particleCount, speciesCount, dt });
 }
 
@@ -786,12 +802,15 @@ function setDNAFromProfile(species, profile) {
     bus.on('dna:changed', syncPhysicsWorker);
     bus.on('world:paramApplied', syncPhysicsWorker);
     bus.on('compute:changed', syncPhysicsWorker);
-    bus.on('sim:pause', () => { paused = true; });
-    bus.on('sim:resume', () => { paused = false; });
+    bus.on('sim:pause', () => { paused = true; setLifecycle('PAUSED'); });
+    bus.on('sim:resume', () => { paused = false; setLifecycle('RUNNING'); });
     bus.on('sim:restart', (opts = {}) => {
         const restartWorker = !!physicsWorker;
+        setLifecycle('RESETTING');
         stopPhysicsWorker();
-        prng = new PRNG(Date.now());
+        simSeed = Date.now();
+        prng = new PRNG(simSeed);
+        if (typeof window !== 'undefined') window.__vepaSeed = simSeed;
         particleView.fill(0);
         resetOffspringRing();
         spawnDefaultPopulation(true, true);
@@ -805,12 +824,13 @@ function setDNAFromProfile(species, profile) {
         resetCamera();
         bus.emit('law:sync');
         bus.emit('sim:paused', { paused: false });
+        setLifecycle('RUNNING');
     });
     bus.on('species:changed', ({ count }) => {
         speciesCount = Math.max(1, Math.min(count || 1, MAX_SPECIES));
     });
 
-    bus.on('sim:togglePause', () => { paused = !paused; bus.emit('sim:paused', { paused }); });
+    bus.on('sim:togglePause', () => { paused = !paused; setLifecycle(paused ? 'PAUSED' : 'RUNNING'); bus.emit('sim:paused', { paused }); });
     bus.on('sim:hardReset', () => {
         console.log('[VEPA v3] Hard reset requested');
         logDebug('hard reset requested', 'warn');
@@ -824,23 +844,23 @@ function setDNAFromProfile(species, profile) {
         const shuffled = [];
         for (let i = 0; i < LAW_COUNT; i++) shuffled.push(i);
         for (let i = shuffled.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
+            const j = Math.floor(rng() * (i + 1));
             [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
         }
 
-        const groups = 3 + Math.floor(Math.random() * 3); // 3-5 groups
+        const groups = 3 + Math.floor(rng() * 3); // 3-5 groups
         const groupSize = Math.ceil(LAW_COUNT / groups);
-        const intensity = 0.3 + Math.random() * 0.7;
+        const intensity = 0.3 + rng() * 0.7;
 
         for (let i = 0; i < LAW_COUNT; i++) lawClear(lawState, i);
 
         for (let g = 0; g < groups; g++) {
             const start = g * groupSize;
             const end = Math.min(start + groupSize, LAW_COUNT);
-            const actProb = 0.4 + Math.random() * 0.6;
-            if (Math.random() > 0.3) { // 70% chance group activates
+            const actProb = 0.4 + rng() * 0.6;
+            if (rng() > 0.3) { // 70% chance group activates
                 for (let j = start; j < end; j++) {
-                    if (Math.random() < actProb) {
+                    if (rng() < actProb) {
                         lawSet(lawState, shuffled[j]);
                     }
                 }
@@ -849,9 +869,9 @@ function setDNAFromProfile(species, profile) {
 
         for (let s = 0; s < speciesCount; s++) {
             for (let p = 0; p < 42; p++) {
-                if (Math.random() > 0.85) {
+                if (rng() > 0.85) {
                     const r = DNA_RANGES[p];
-                    const val = r.min + Math.random() * (r.max - r.min);
+                    const val = r.min + rng() * (r.max - r.min);
                     const clamped = Math.max(r.min, Math.min(r.max, val));
                     const normalized = (clamped - r.min) / (r.max - r.min);
                     dnaBuffer[s * 64 + p] = Math.round(normalized * 65535);
@@ -881,8 +901,8 @@ function setDNAFromProfile(species, profile) {
         for (const [catName, cat] of Object.entries(LAW_CATEGORIES)) {
             if (!activeCats[catName]) continue;
             for (const idx of cat.laws) {
-                if (Math.random() > 0.3) {
-                    if (Math.random() > 0.5) {
+                if (rng() > 0.3) {
+                    if (rng() > 0.5) {
                         lawSet(lawState, idx);
                     } else {
                         lawClear(lawState, idx);
@@ -1485,6 +1505,7 @@ function renderLoop(now) {
 // Global errors and unhandled rejections are captured by src/debug.js into
 // the debug overlay (single message log for the whole page session).
 boot().catch(e => {
+    setLifecycle('FAILED');
     console.error('BOOT ERROR:', e);
     logDebug('BOOT ERROR: ' + (e.stack || e.message || e), 'error');
 });
